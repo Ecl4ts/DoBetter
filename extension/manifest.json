@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Chess Helper",
   "short_name": "Chess Helper",
-  "version": "26.2.0",
+  "version": "26.2.1",
   "description": "Reads the chess board in your tab, follows the game and draws Stockfish's suggested move. Built for ChromeOS; works in any Chrome.",
   "minimum_chrome_version": "116",
   "icons": {

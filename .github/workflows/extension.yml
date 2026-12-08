@@ -67,14 +67,14 @@ jobs:
           python3 - <<'EOF'
           import os
           version = os.environ["VERSION"]
-          notes, inside, sub = [], False, False
+          # The newest "### ChromeOS ..." subsection describes the extension.
+          notes, sub, done = [], False, False
           for line in open("ChangeLog.md", encoding="utf-8").read().splitlines():
-              if line.startswith("## "):
-                  inside = line[3:].split()[:1] == [version]
-                  sub = False
-              elif inside and line.startswith("### "):
-                  sub = "ChromeOS" in line
-              elif inside and sub:
+              if line.startswith("## ") or line.startswith("### "):
+                  if sub:
+                      done = True
+                  sub = not done and line.startswith("### ") and "ChromeOS" in line
+              elif sub:
                   notes.append(line)
           nl = chr(10)
           text = nl.join(notes).strip()

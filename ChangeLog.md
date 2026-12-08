@@ -15,7 +15,7 @@ Chess Helper shows this file's newest section the first time a new version is op
 - **License.** Chess Helper is now under the MIT License with a non-commercial condition (see `LICENSE`).
 
 ### ChromeOS (late addition)
-The ChromeOS port was meant to ship with this update but missed the release. It is added now, and the Chrome extension has its own download, tagged `extension-v26.2.0`.
+The ChromeOS port was meant to ship with this update but missed the release. It is added now, and the Chrome extension has its own download, tagged `extension-v26.2.1` (the first `extension-v26.2.0` build stopped at a test-setup problem and was never published).
 - **Chess Helper for Chrome.** A Chrome extension that runs on ChromeOS (and in Chrome anywhere). It reads the board in your tab, follows the game with the same legal-move tracking and piece recognition as the desktop app, and draws Stockfish's move on the page. Stockfish 19 (lite, WebAssembly) runs inside Chrome.
 - Side panel with the board preview, evaluation, castling, FEN and engine controls. The piece-checking dialog, sounds and thinking on the opponent's turn work as on the desktop.
 - Shortcuts: `Alt+Shift+C` opens the panel, `Alt+Shift+S` scans, `Alt+Shift+A` toggles auto-follow, `Alt+Shift+H` shows or hides the overlay. More can be set at `chrome://extensions/shortcuts`.
