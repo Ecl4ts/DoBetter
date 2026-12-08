@@ -2,6 +2,15 @@
 
 Chess Helper shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
 
+## 26.2.1 — 2026-12-08
+
+### ChromeOS
+- **Chromebook download.** From this release on, every release includes `Chess-Helper-<version>-chromeos.zip`, the Chess Helper Chrome extension. Unzip it and add it in `chrome://extensions` with **Load unpacked**. It reads the board in your tab, follows the game and draws Stockfish's move on the page.
+- **ARM Linux builds.** `.deb` and `.tar.gz` for arm64, for ARM Chromebooks running Linux and other ARM computers.
+
+### Fixes
+- The update check ignores releases that are not desktop versions.
+
 ## 26.2.0 — 2026-12-08
 
 ### Faster answers
@@ -15,7 +24,7 @@ Chess Helper shows this file's newest section the first time a new version is op
 - **License.** Chess Helper is now under the MIT License with a non-commercial condition (see `LICENSE`).
 
 ### ChromeOS (late addition)
-The ChromeOS port was meant to ship with this update but missed the release. It is added now, and the Chrome extension has its own download, tagged `extension-v26.2.1` (the first `extension-v26.2.0` build stopped at a test-setup problem and was never published).
+The ChromeOS port was meant to ship with this update but missed the release. It is added now; from 26.2.1 on, the ChromeOS download (`Chess-Helper-<version>-chromeos.zip`) is part of every release.
 - **Chess Helper for Chrome.** A Chrome extension that runs on ChromeOS (and in Chrome anywhere). It reads the board in your tab, follows the game with the same legal-move tracking and piece recognition as the desktop app, and draws Stockfish's move on the page. Stockfish 19 (lite, WebAssembly) runs inside Chrome.
 - Side panel with the board preview, evaluation, castling, FEN and engine controls. The piece-checking dialog, sounds and thinking on the opponent's turn work as on the desktop.
 - Shortcuts: `Alt+Shift+C` opens the panel, `Alt+Shift+S` scans, `Alt+Shift+A` toggles auto-follow, `Alt+Shift+H` shows or hides the overlay. More can be set at `chrome://extensions/shortcuts`.

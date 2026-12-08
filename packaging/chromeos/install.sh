@@ -51,7 +51,7 @@ sys.exit(1)
 '
 )" || {
   echo "No .deb for $ARCH was found in the releases${WANT:+ for version $WANT}." >&2
-  echo "ARM builds start with the first release after 26.2.0; see https://github.com/$REPO/releases" >&2
+  echo "ARM builds start with 26.2.1; see https://github.com/$REPO/releases" >&2
   exit 1
 }
 

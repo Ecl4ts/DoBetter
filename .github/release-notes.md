@@ -3,16 +3,28 @@
 | System | File |
 | --- | --- |
 | Windows 10/11 (64-bit) | `Chess-Helper-*-windows-x64.exe`: portable, no install needed |
+| ChromeOS (Chromebook) | `Chess-Helper-*-chromeos.zip`: see **ChromeOS** below |
 | macOS (Apple Silicon) | `Chess-Helper-*-macos-arm64.zip` |
 | Ubuntu / Debian / Mint | `chess-helper_*_amd64.deb`: `sudo apt install ./chess-helper_*.deb` |
 | Fedora / RHEL / openSUSE | `chess-helper-*.x86_64.rpm`: `sudo dnf install ./chess-helper-*.rpm` |
 | Arch / Manjaro / EndeavourOS | `chess-helper-*.pkg.tar.zst`: `sudo pacman -U chess-helper-*.pkg.tar.zst` |
 | Any Linux (x86_64) | `Chess-Helper-*-x86_64.AppImage` (needs libfuse2), or `Chess-Helper-*-linux-x64.tar.gz` |
-| Linux on ARM (arm64), e.g. ARM Chromebooks | `chess-helper_*_arm64.deb` or `Chess-Helper-*-linux-arm64.tar.gz` |
-| ChromeOS | Use the **Chess Helper Chrome extension** (its own `extension-v*` release). The Linux build also runs in ChromeOS's Linux environment, but only sees Linux windows. |
+| Linux on ARM (arm64) | `chess-helper_*_arm64.deb` or `Chess-Helper-*-linux-arm64.tar.gz` |
 | Source | `Source code (zip)` below |
 
 `SHA256SUMS.txt` lists the checksum of every file.
+
+## ChromeOS
+
+1. Download `Chess-Helper-*-chromeos.zip` and open it in the **Files** app. Copy the folder inside it to **My files**.
+2. In Chrome, go to `chrome://extensions` and switch on **Developer mode** (top right). This is only a Chrome setting; it does not change your Chromebook.
+3. Click **Load unpacked** and choose the folder you copied.
+4. Click the puzzle-piece icon in the toolbar and pin **Chess Helper**.
+5. Open a game on lichess.org or chess.com and click the Chess Helper icon (or press `Alt+Shift+C`). The panel opens beside the game, finds the board and draws the suggested move on it.
+
+Shortcuts: `Alt+Shift+S` scans, `Alt+Shift+A` toggles auto-follow, `Alt+Shift+H` shows or hides the overlay. Keep the panel open while you play, and keep the whole board visible. School or work Chromebooks may block Developer mode for extensions.
+
+Stockfish 19 (lite, WebAssembly, GPLv3) is included unmodified as a separate program; its license is in `vendor/stockfish/Copying.txt` and its source is at https://github.com/official-stockfish/Stockfish and https://github.com/nmrugg/stockfish.js.
 
 ## Windows
 

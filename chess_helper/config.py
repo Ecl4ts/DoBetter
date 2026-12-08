@@ -9,7 +9,7 @@ from typing import Any
 
 APP_NAME = "Chess Helper"
 APP_ID = "ChessHelper"
-APP_VERSION = "26.2.0"
+APP_VERSION = "26.2.1"
 
 DEFAULT_HOTKEYS = {
     "select_board": "Ctrl+Alt+B",

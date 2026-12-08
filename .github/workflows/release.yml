@@ -28,6 +28,11 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match APP_VERSION $version in chess_helper/config.py"
             exit 1
           fi
+          ext=$(sed -nE 's/^  "version": "([^"]+)".*/\1/p' extension/manifest.json)
+          if [[ "$ext" != "$version" ]]; then
+            echo "::error::extension/manifest.json version $ext does not match APP_VERSION $version"
+            exit 1
+          fi
 
   windows:
     needs: version
@@ -187,6 +192,28 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # ChromeOS: the Chrome extension, packaged as a zip to unzip and load.
+  chromeos:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Tests
+        working-directory: extension
+        run: node --test tests/*.test.mjs
+      - name: Package
+        run: node extension/build.mjs out "Chess-Helper-$VERSION-chromeos.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chromeos
+          path: out/*
+          if-no-files-found: error
+
   # ARM Linux, mainly for ARM Chromebooks running the Linux development
   # environment (Crostini, Debian). Only the .tar.gz and the .deb.
   linux-arm64:
@@ -248,7 +275,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, windows, macos, linux, linux-arm64]
+    needs: [version, windows, macos, linux, linux-arm64, chromeos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

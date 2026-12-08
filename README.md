@@ -40,9 +40,10 @@ can't see or draw over Chrome windows, so the desktop build can't follow a
 game played in the browser. The extension does the same job from inside Chrome
 (and works in Chrome on Windows, macOS and Linux too).
 
-1. Download `Chess-Helper-Extension-*.zip` from the newest `extension-v*`
-   release and unzip it. To run from source instead, use the `extension/`
-   folder of this repository.
+1. Download `Chess-Helper-<version>-chromeos.zip` from the
+   [latest release](https://github.com/Ecl4ts/Chess-Analyzer/releases/latest)
+   and unzip it (open it in the Files app and copy the folder out). To run from
+   source instead, use the `extension/` folder of this repository.
 2. Open `chrome://extensions`, turn on **Developer mode**, click
    **Load unpacked** and pick the folder.
 3. Open a chess game and click the Chess Helper icon. The side panel opens,
@@ -77,14 +78,16 @@ extension bundles Stockfish 19 lite (WebAssembly, GPLv3) unmodified; see
 Development: `cd extension && node --test tests/*.test.mjs` runs the tests (they compare
 the JavaScript vision code with the Python original using fixtures from
 `tools/export_js_fixtures.py`). `node extension/build.mjs` writes the zip.
-Pushing a tag `extension-v<version>` publishes it as its own release.
+Every desktop release (`v<version>` tags) includes it as
+`Chess-Helper-<version>-chromeos.zip`; the extension's version in
+`extension/manifest.json` must match `APP_VERSION`.
 
 ### Desktop app in ChromeOS's Linux environment
 
 The desktop app also installs in the Linux development environment
 (Crostini). Run `bash packaging/chromeos/install.sh` in the Linux terminal. It
-picks the x86_64 or arm64 `.deb` from the releases (arm64 builds start with the
-first release after 26.2.0). Inside the container it can only read boards shown
+picks the x86_64 or arm64 `.deb` from the releases (arm64 builds start with
+26.2.1). Inside the container it can only read boards shown
 by Linux apps, and global hotkeys are Windows-only. It has not been tested on
 Chromebook hardware. For chess in Chrome, use the extension.
 
