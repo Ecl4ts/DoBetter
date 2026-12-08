@@ -1,0 +1,92 @@
+name: Chrome extension
+
+# Push a tag like extension-v26.2.0 to test, package and publish the Chrome
+# extension (the ChromeOS port) as its own GitHub release. It never becomes the
+# "latest" release, so the desktop app's update check is not affected.
+# Pull requests that touch extension/ only run the tests.
+on:
+  push:
+    tags: ["extension-v*"]
+  pull_request:
+    paths: ["extension/**", ".github/workflows/extension.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - id: v
+        name: Version
+        run: |
+          version=$(node -p 'require("./extension/manifest.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "extension-v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in extension/manifest.json"
+            exit 1
+          fi
+      - name: Tests
+        working-directory: extension
+        run: node --test tests/
+      - name: Package
+        run: |
+          node extension/build.mjs out
+          cd out
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extension
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/extension-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: extension
+          path: release
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          version = os.environ["VERSION"]
+          notes, inside, sub = [], False, False
+          for line in open("ChangeLog.md", encoding="utf-8").read().splitlines():
+              if line.startswith("## "):
+                  inside = line[3:].split()[:1] == [version]
+                  sub = False
+              elif inside and line.startswith("### "):
+                  sub = "ChromeOS" in line
+              elif inside and sub:
+                  notes.append(line)
+          nl = chr(10)
+          text = nl.join(notes).strip()
+          head = "## What's new" + nl + nl + text + nl + nl if text else ""
+          base = open(".github/extension-release-notes.md", encoding="utf-8").read()
+          open("release-notes.md", "w", encoding="utf-8").write(head + base)
+          print(head + base)
+          EOF
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: Chess Helper for ChromeOS (Chrome extension) ${{ needs.build.outputs.version }}
+          body_path: release-notes.md
+          files: release/*
+          fail_on_unmatched_files: true
+          make_latest: false

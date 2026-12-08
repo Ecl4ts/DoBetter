@@ -1,0 +1,105 @@
+{
+  "source": "assets/piece_model.npz",
+  "dtype": "float32-le",
+  "floats": 178076,
+  "tensors": [
+    {
+      "name": "c1_w",
+      "shape": [
+        24,
+        3,
+        3,
+        3
+      ],
+      "offset": 0
+    },
+    {
+      "name": "c1_b",
+      "shape": [
+        24
+      ],
+      "offset": 648
+    },
+    {
+      "name": "c2_w",
+      "shape": [
+        48,
+        24,
+        3,
+        3
+      ],
+      "offset": 672
+    },
+    {
+      "name": "c2_b",
+      "shape": [
+        48
+      ],
+      "offset": 11040
+    },
+    {
+      "name": "c3_w",
+      "shape": [
+        96,
+        48,
+        3,
+        3
+      ],
+      "offset": 11088
+    },
+    {
+      "name": "c3_b",
+      "shape": [
+        96
+      ],
+      "offset": 52560
+    },
+    {
+      "name": "c4_w",
+      "shape": [
+        128,
+        96,
+        3,
+        3
+      ],
+      "offset": 52656
+    },
+    {
+      "name": "c4_b",
+      "shape": [
+        128
+      ],
+      "offset": 163248
+    },
+    {
+      "name": "f1_w",
+      "shape": [
+        96,
+        140
+      ],
+      "offset": 163376
+    },
+    {
+      "name": "f1_b",
+      "shape": [
+        96
+      ],
+      "offset": 176816
+    },
+    {
+      "name": "f2_w",
+      "shape": [
+        12,
+        96
+      ],
+      "offset": 176912
+    },
+    {
+      "name": "f2_b",
+      "shape": [
+        12
+      ],
+      "offset": 178064
+    }
+  ]
+}

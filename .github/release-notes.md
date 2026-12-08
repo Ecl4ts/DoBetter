@@ -8,6 +8,8 @@
 | Fedora / RHEL / openSUSE | `chess-helper-*.x86_64.rpm`: `sudo dnf install ./chess-helper-*.rpm` |
 | Arch / Manjaro / EndeavourOS | `chess-helper-*.pkg.tar.zst`: `sudo pacman -U chess-helper-*.pkg.tar.zst` |
 | Any Linux (x86_64) | `Chess-Helper-*-x86_64.AppImage` (needs libfuse2), or `Chess-Helper-*-linux-x64.tar.gz` |
+| Linux on ARM (arm64), e.g. ARM Chromebooks | `chess-helper_*_arm64.deb` or `Chess-Helper-*-linux-arm64.tar.gz` |
+| ChromeOS | Use the **Chess Helper Chrome extension** (its own `extension-v*` release). The Linux build also runs in ChromeOS's Linux environment, but only sees Linux windows. |
 | Source | `Source code (zip)` below |
 
 `SHA256SUMS.txt` lists the checksum of every file.

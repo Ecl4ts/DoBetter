@@ -149,6 +149,26 @@ def fetch_latest_release(timeout: float = 10.0) -> Release:
     response.raise_for_status()
     data = response.json()
     tag = str(data.get("tag_name") or "")
+    if not tag.startswith("v"):
+        # Another product's release (the Chrome extension is tagged
+        # "extension-v…") must never stand in for the desktop app's.
+        listing = requests.get(
+            f"{LATEST_API.rsplit('/', 1)[0]}?per_page=30",
+            headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
+            timeout=timeout,
+        )
+        listing.raise_for_status()
+        data = next(
+            (
+                item
+                for item in listing.json()
+                if str(item.get("tag_name") or "").startswith("v")
+                and not item.get("draft")
+                and not item.get("prerelease")
+            ),
+            {},
+        )
+        tag = str(data.get("tag_name") or "")
     release = Release(
         version=".".join(str(n) for n in parse_version(tag)) or tag,
         tag=tag,

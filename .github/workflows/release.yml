@@ -187,9 +187,68 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # ARM Linux, mainly for ARM Chromebooks running the Linux development
+  # environment (Crostini, Debian). Only the .tar.gz and the .deb.
+  linux-arm64:
+    needs: version
+    runs-on: ubuntu-22.04-arm
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1 libfontconfig1 libdbus-1-3 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
+            ruby ruby-dev build-essential file
+          sudo gem install --no-document fpm
+      - name: Build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+          python -m PyInstaller --noconfirm --clean ChessHelper.spec
+      - name: Smoke test under X11 (app must still be running after 15 s)
+        run: |
+          set +e
+          xvfb-run -a timeout 15 ./dist/chess-helper
+          code=$?
+          cat ~/.chesshelper/*.log 2>/dev/null
+          [ "$code" = 124 ] || { echo "::error::Chess Helper exited early with code $code"; exit 1; }
+      - name: Package (.tar.gz, .deb)
+        run: |
+          set -euo pipefail
+          mkdir -p out root/usr/bin root/usr/share/applications root/usr/share/icons/hicolor/256x256/apps
+          install -m 755 dist/chess-helper root/usr/bin/chess-helper
+          install -m 644 packaging/linux/chess-helper.desktop root/usr/share/applications/chess-helper.desktop
+          install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/chess-helper.png
+          tar -C dist -czf "out/Chess-Helper-$VERSION-linux-arm64.tar.gz" chess-helper
+          fpm -s dir -C root -n chess-helper -v "$VERSION" --iteration 1 \
+            --description "Live chess board analysis with a move overlay" \
+            --url "https://github.com/${GITHUB_REPOSITORY}" --license "MIT-NonCommercial" \
+            --maintainer "${GITHUB_REPOSITORY_OWNER}" -a arm64 -t deb -p out/ \
+            -d libxcb-cursor0 -d libxkbcommon-x11-0 -d libegl1 -d libgl1 -d libfontconfig1 -d libdbus-1-3 .
+          ls -l out
+      - name: Test the .deb
+        run: |
+          set +e
+          sudo apt-get install -y ./out/*.deb || exit 1
+          QT_QPA_PLATFORM=offscreen timeout 15 chess-helper
+          [ $? = 124 ] || { echo "::error::installed .deb did not keep running"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64
+          path: out/*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, windows, macos, linux]
+    needs: [version, windows, macos, linux, linux-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write

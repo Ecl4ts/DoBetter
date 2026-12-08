@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chess Helper</title>
+    <link rel="stylesheet" href="panel.css" />
+    <script type="module" src="panel.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="../icons/icon32.png" alt="" width="24" height="24" />
+      <h1>Chess Helper</h1>
+      <span id="status" class="chip">Starting</span>
+      <button id="open-settings" class="icon" title="Settings">⚙</button>
+    </header>
+
+    <main id="main">
+      <section class="card board-card">
+        <div class="board-row">
+          <div class="evalbar" title="Evaluation (White's view)"><div id="eval-fill"></div></div>
+          <canvas id="preview" width="512" height="512" aria-label="Board preview"></canvas>
+        </div>
+        <div class="best">
+          <div>
+            <div class="micro" id="best-label">BEST MOVE</div>
+            <div id="best-move">—</div>
+          </div>
+          <div class="right">
+            <div id="eval-value">—</div>
+            <div class="micro" id="engine-meta"></div>
+          </div>
+        </div>
+        <div id="pv" class="muted small"></div>
+        <div id="lines" class="small"></div>
+      </section>
+
+      <p id="footer" class="footer"></p>
+
+      <section class="card">
+        <div class="buttons three">
+          <button id="auto-detect" class="primary" title="Find the board on this page">Auto-detect</button>
+          <button id="select-board" title="Drag a rectangle around the board">Select board</button>
+          <button id="scan-now" title="Read the board now">Scan now</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="auto-follow" /><span>Auto-follow the game</span></label>
+        <label class="switch"><input type="checkbox" id="overlay-on" /><span>Show the move overlay</span></label>
+        <button id="engine-toggle" class="wide">Stop engine</button>
+      </section>
+
+      <section class="card">
+        <h2>Position</h2>
+        <div class="buttons two">
+          <button id="turn">White to move</button>
+          <button id="flip" title="The board is shown from the other side">Flip board</button>
+        </div>
+        <div class="castling">
+          <span class="muted small">Castling</span>
+          <label class="chip-toggle"><input type="checkbox" data-right="K" /><span>K</span></label>
+          <label class="chip-toggle"><input type="checkbox" data-right="Q" /><span>Q</span></label>
+          <label class="chip-toggle"><input type="checkbox" data-right="k" /><span>k</span></label>
+          <label class="chip-toggle"><input type="checkbox" data-right="q" /><span>q</span></label>
+        </div>
+        <div class="fen-row">
+          <input id="fen" type="text" spellcheck="false" placeholder="FEN of the tracked position" />
+        </div>
+        <div class="buttons three">
+          <button id="copy-fen">Copy FEN</button>
+          <button id="load-fen">Load FEN</button>
+          <button id="new-game">New game</button>
+        </div>
+        <p id="last-move" class="muted small">Last move —</p>
+      </section>
+
+      <section class="card">
+        <h2>Engine</h2>
+        <label class="slider"><span>Depth</span><input type="range" id="depth" min="1" max="30" /><output id="depth-out"></output></label>
+        <label class="slider"><span>Think time</span><input type="range" id="movetime" min="0" max="17" /><output id="movetime-out"></output></label>
+        <p class="muted small">Stockfish 19 lite (WebAssembly) runs inside Chrome. It stops at whichever limit comes first.</p>
+      </section>
+
+      <section class="card">
+        <h2>Pieces</h2>
+        <p id="recognition" class="muted small"></p>
+        <div class="buttons three">
+          <button id="fix-pieces" title="Check the pieces on the current board">Fix pieces</button>
+          <button id="recalibrate" title="Replace the learned piece set">Recalibrate</button>
+          <button id="debug-image" title="Save the board image the helper sees">Debug image</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Keyboard shortcuts</h2>
+        <table id="shortcuts" class="small"></table>
+        <button id="edit-shortcuts" class="link">Change shortcuts…</button>
+      </section>
+
+      <p class="muted small about">
+        For analysis and practice. Follow the rules of the site you play on.
+        <a href="https://github.com/Ecl4ts/Chess-Analyzer" target="_blank" rel="noopener">GitHub</a> ·
+        <span id="version"></span>
+      </p>
+    </main>
+
+    <div id="settings" class="view" hidden>
+      <header class="sub">
+        <button id="close-settings" class="icon" title="Back">←</button>
+        <h1>Settings</h1>
+      </header>
+      <form id="settings-form"></form>
+    </div>
+
+    <dialog id="label-dialog">
+      <h2 id="label-title">Check the pieces</h2>
+      <p class="muted small" id="label-summary"></p>
+      <div id="label-groups"></div>
+      <div class="turn-choice">
+        <span>Side to move</span>
+        <label><input type="radio" name="label-turn" value="white" /> White</label>
+        <label><input type="radio" name="label-turn" value="black" /> Black</label>
+      </div>
+      <p id="label-status" class="small"></p>
+      <div class="buttons two">
+        <button id="label-cancel">Cancel</button>
+        <button id="label-save" class="primary">Save pieces</button>
+      </div>
+    </dialog>
+
+    <dialog id="whats-new">
+      <h2>What's new in Chess Helper <span id="whats-new-version"></span></h2>
+      <div id="whats-new-body" class="small"></div>
+      <div class="buttons one"><button id="whats-new-close" class="primary">Got it</button></div>
+    </dialog>
+  </body>
+</html>

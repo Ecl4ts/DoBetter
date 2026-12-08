@@ -11,3 +11,6 @@ __pycache__/
 
 # Debug images written by the scripts in tools/
 tools/*.png
+
+# Chrome extension packages (node extension/build.mjs)
+extension-dist/

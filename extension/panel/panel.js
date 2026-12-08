@@ -1,0 +1,763 @@
+// Side panel: the extension's main window. Connects the controller to Chrome
+// (tabs, capture, storage, shortcuts) and draws the dashboard.
+
+import { Controller, formatEval } from "../lib/controller.js";
+import { Store, COMMAND_LABELS, SOUND_EVENTS, BUNDLED_SOUNDS, soundLabel, THINK_TIME_STEPS_MS, formatThinkTime, thinkTimeIndex } from "../lib/config.js";
+import { TabCapture, bitmapRegion, imageToBlob } from "../lib/capture.js";
+import { Engine, ENGINE_NAME } from "../lib/engine.js";
+import { AutoPieceIdentifier, loadPieceModel } from "../lib/pieceid.js";
+import { Sounds } from "../lib/sounds.js";
+import { GLYPHS, PIECE_LABELS, PIECE_NAMES, TemplateLibrary, squareForIndex } from "../lib/vision.js";
+import { Move, squareName } from "../lib/chess.js";
+import { pvSan } from "../lib/position.js";
+
+const VERSION = chrome.runtime.getManifest().version;
+const STOCKFISH = "vendor/stockfish/stockfish-19-lite-single.js";
+// Sites where the panel looks for a board on its own; others need a click.
+const CHESS_HOSTS = ["lichess.org", "chess.com", "chess24.com", "chesstempo.com", "chessbase.com", "worldchess.com", "playstrategy.org", "chessable.com"];
+const WHATS_NEW = [
+  "Chess Helper now runs on ChromeOS as a Chrome extension. It reads the board in your tab, follows the game and draws Stockfish's move on the page.",
+  "Stockfish 19 (lite, WebAssembly) runs inside Chrome. Nothing to download.",
+  "Thinks ahead on the opponent's turn, like the desktop app.",
+  "Keyboard shortcuts work inside Chrome: Alt+Shift+S scans, Alt+Shift+A toggles auto-follow, Alt+Shift+H shows or hides the overlay. Change them at chrome://extensions/shortcuts.",
+];
+
+const $ = (id) => document.getElementById(id);
+const urlFor = (path) => chrome.runtime.getURL(path);
+
+let controller;
+let store;
+let windowId;
+let tabId = null;
+let tabUrl = "";
+let commands = [];
+const capture = new TabCapture();
+const sounds = new Sounds(urlFor);
+
+// ------------------------------------------------------------------ Chrome glue
+async function sendToTab(msg) {
+  if (tabId === null) throw new Error("No tab");
+  return chrome.tabs.sendMessage(tabId, { ...msg, target: "chess-helper-page" });
+}
+
+const host = {
+  sendToTab,
+  capture: () => capture.grab(windowId),
+  region: bitmapRegion,
+  saveConfig: (cfg) => store.save("config", () => cfg),
+  saveTemplates: (json) => store.save("templates", () => json, 1000),
+  playSound: (key, volume) => sounds.play(key, volume),
+  shortcuts: () => commands.map((c) => ({ label: COMMAND_LABELS[c.name] || c.description, key: c.shortcut })),
+};
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+async function knownHosts() {
+  const got = await chrome.storage.local.get("knownHosts");
+  return new Set([...CHESS_HOSTS, ...(got.knownHosts || [])]);
+}
+
+async function rememberHost(url) {
+  const name = hostOf(url);
+  if (!name) return;
+  const got = await chrome.storage.local.get("knownHosts");
+  const list = new Set(got.knownHosts || []);
+  if (!list.has(name)) {
+    list.add(name);
+    await chrome.storage.local.set({ knownHosts: [...list].slice(-50) });
+  }
+}
+
+/** Bind the panel to the active tab of its window and inject the page script. */
+async function bindActiveTab({ autoDetect = true } = {}) {
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  if (!tab) return;
+  const changed = tab.id !== tabId;
+  tabId = tab.id;
+  tabUrl = tab.url || "";
+  let status = null;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content/overlay.js"] });
+    status = await sendToTab({ type: "status" });
+  } catch {
+    status = null;
+  }
+  if (!status) {
+    if (changed) controller._resetGameState();
+    controller.pageChanged({ available: false });
+    controller._setStatus("Unavailable", "", "Chess Helper can't read this page (Chrome pages and the Web Store are off limits). Open a chess site in this tab.");
+    controller._touch();
+    return;
+  }
+  if (changed && !status.hasBoard) controller._resetGameState();
+  controller.pageChanged({ available: true, hasBoard: status.hasBoard, domTracking: status.domTracking });
+  if (status.hasBoard) {
+    controller._setStatus("Watching", "ok", "Following the board on this page.");
+    controller._scan("force");
+  } else if (autoDetect && controller.cfg.capture.auto_detect && (await knownHosts()).has(hostOf(tabUrl))) {
+    if (await controller.autoDetect()) rememberHost(tabUrl);
+  } else {
+    controller._setStatus("No board", "", "Press Auto-detect to find the board on this page, or Select board to draw it.");
+  }
+  controller._touch();
+}
+
+// ------------------------------------------------------------------ actions
+const actions = {
+  scan_now: () => controller.scanNow(),
+  toggle_auto: () => controller.setAutoFollow(!controller.cfg.capture.auto_follow),
+  toggle_overlay: () => controller.setOverlayEnabled(!controller.cfg.overlay.enabled),
+  auto_detect: async () => {
+    if (await controller.autoDetect()) rememberHost(tabUrl);
+  },
+  select_board: async () => {
+    if (await controller.selectBoard()) rememberHost(tabUrl);
+  },
+  toggle_engine: () => controller.toggleEngine(),
+  toggle_turn: () => controller.toggleTurn(),
+  flip_board: () => controller.flipBoard(),
+  copy_fen: () => copyFen(),
+  open_shortcuts: () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" }),
+};
+
+async function copyFen() {
+  if (!controller.board) return;
+  try {
+    await navigator.clipboard.writeText(controller.board.fen());
+    controller._setStatus("Copied", "ok", "FEN copied to the clipboard.");
+  } catch {
+    $("fen").select();
+    controller._setStatus("Copy failed", "warn", "Chrome blocked the clipboard. The FEN is selected in the panel: press Ctrl+C.");
+  }
+  controller._touch();
+}
+
+function run(action) {
+  Promise.resolve(action()).catch((error) => {
+    console.error(error);
+    controller._setStatus("Error", "warn", String(error.message || error));
+    controller._touch();
+  });
+}
+
+function wireButtons() {
+  $("auto-detect").onclick = () => run(actions.auto_detect);
+  $("select-board").onclick = () => run(actions.select_board);
+  $("scan-now").onclick = () => run(actions.scan_now);
+  $("auto-follow").onchange = (e) => controller.setAutoFollow(e.target.checked);
+  $("overlay-on").onchange = (e) => controller.setOverlayEnabled(e.target.checked);
+  $("engine-toggle").onclick = () => controller.toggleEngine();
+  $("turn").onclick = () => controller.toggleTurn();
+  $("flip").onclick = () => controller.flipBoard();
+  $("new-game").onclick = () => controller.newGame();
+  $("copy-fen").onclick = () => run(copyFen);
+  $("load-fen").onclick = () => {
+    const error = controller.loadFen($("fen").value.trim());
+    if (error) {
+      controller._setStatus("Invalid FEN", "warn", `That FEN could not be loaded: ${error}`);
+      controller._touch();
+    }
+  };
+  for (const box of document.querySelectorAll("[data-right]")) {
+    box.onchange = () => controller.setCastling(box.dataset.right, box.checked);
+  }
+  const limits = () => controller.setEngineLimits(Number($("depth").value), THINK_TIME_STEPS_MS[Number($("movetime").value)]);
+  $("depth").oninput = () => ($("depth-out").textContent = $("depth").value);
+  $("movetime").oninput = () => ($("movetime-out").textContent = formatThinkTime(THINK_TIME_STEPS_MS[Number($("movetime").value)]));
+  $("depth").onchange = limits;
+  $("movetime").onchange = limits;
+  $("fix-pieces").onclick = () => run(() => controller.fixPieces());
+  $("recalibrate").onclick = () => {
+    if (confirm("Replace the learned piece templates with the groups on the current board? A fresh starting position is ideal.")) {
+      run(() => controller.recalibrate());
+    }
+  };
+  $("debug-image").onclick = () => run(downloadDebugImage);
+  $("edit-shortcuts").onclick = actions.open_shortcuts;
+  $("open-settings").onclick = () => showSettings(true);
+  $("close-settings").onclick = () => showSettings(false);
+  $("whats-new-close").onclick = () => {
+    $("whats-new").close();
+    controller.cfg.ui.last_seen_version = VERSION;
+    host.saveConfig(controller.cfg);
+  };
+  $("label-cancel").onclick = () => closeLabels(false);
+  $("label-dialog").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeLabels(false);
+  });
+  $("label-save").onclick = () => closeLabels(true);
+}
+
+async function downloadDebugImage() {
+  const img = controller.debugImage();
+  if (!img) {
+    controller._setStatus("No image", "warn", "Scan the board first.");
+    controller._touch();
+    return;
+  }
+  const blob = await imageToBlob(img);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `chess-helper-board-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ------------------------------------------------------------------ rendering
+const preview = $("preview");
+const pctx = preview.getContext("2d");
+let previewSource = null;
+
+function drawPreview() {
+  const size = preview.width;
+  const img = controller.warpedImage;
+  if (img !== previewSource) {
+    previewSource = img;
+    if (img) {
+      const data = new ImageData(img.width, img.height);
+      for (let i = 0, j = 0; i < img.data.length; i += 3, j += 4) {
+        data.data[j] = img.data[i];
+        data.data[j + 1] = img.data[i + 1];
+        data.data[j + 2] = img.data[i + 2];
+        data.data[j + 3] = 255;
+      }
+      drawPreview.bitmap = data;
+    } else {
+      drawPreview.bitmap = null;
+    }
+  }
+  pctx.clearRect(0, 0, size, size);
+  if (drawPreview.bitmap) {
+    pctx.putImageData(drawPreview.bitmap, 0, 0);
+  } else {
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        pctx.fillStyle = (r + c) % 2 ? "#3a3835" : "#4a4742";
+        pctx.fillRect((c * size) / 8, (r * size) / 8, size / 8, size / 8);
+      }
+    }
+  }
+  // Arrows in canonical orientation (the preview shows White at the bottom).
+  const cell = size / 8;
+  const centre = (sq) => [((sq & 7) + 0.5) * cell, ((7 - (sq >> 3)) + 0.5) * cell];
+  const arrow = (from, to, colour, width) => {
+    const [x0, y0] = centre(from);
+    const [x1, y1] = centre(to);
+    const ang = Math.atan2(y1 - y0, x1 - x0);
+    const head = cell * 0.32;
+    pctx.strokeStyle = colour;
+    pctx.fillStyle = colour;
+    pctx.lineWidth = width;
+    pctx.lineCap = "round";
+    pctx.beginPath();
+    pctx.moveTo(x0, y0);
+    pctx.lineTo(x1 - Math.cos(ang) * head * 0.8, y1 - Math.sin(ang) * head * 0.8);
+    pctx.stroke();
+    pctx.beginPath();
+    pctx.moveTo(x1, y1);
+    pctx.lineTo(x1 - Math.cos(ang - 0.45) * head, y1 - Math.sin(ang - 0.45) * head);
+    pctx.lineTo(x1 - Math.cos(ang + 0.45) * head, y1 - Math.sin(ang + 0.45) * head);
+    pctx.closePath();
+    pctx.fill();
+  };
+  if (controller.lastMove) {
+    pctx.fillStyle = "rgba(242,169,59,0.35)";
+    for (const sq of [controller.lastMove.from, controller.lastMove.to]) {
+      const [x, y] = centre(sq);
+      pctx.fillRect(x - cell / 2, y - cell / 2, cell, cell);
+    }
+  }
+  const model = controller.overlayModel();
+  pctx.globalAlpha = 0.85;
+  for (const a of model.alternatives) arrow(a.from, a.to, a.color, cell * 0.12);
+  if (model.best) arrow(model.best.from, model.best.to, controller.cfg.overlay.color, cell * 0.17);
+  pctx.globalAlpha = 1;
+  // Unrecognised squares get a red frame, like the desktop preview.
+  if (controller.classification) {
+    pctx.strokeStyle = "#ff7272";
+    pctx.lineWidth = 3;
+    for (const c of controller.classification.cells) {
+      if (c.label !== "?") continue;
+      pctx.strokeRect((c.index & 7) * cell + 2, (c.index >> 3) * cell + 2, cell - 4, cell - 4);
+    }
+  }
+}
+
+function render() {
+  const c = controller;
+  const cfg = c.cfg;
+  const chip = $("status");
+  chip.textContent = c.status.text;
+  chip.className = `chip ${c.status.kind}`;
+  $("footer").textContent = c.footer;
+  $("footer").className = `footer ${c.status.kind === "warn" ? "warn" : ""}`;
+  $("auto-follow").checked = cfg.capture.auto_follow;
+  $("overlay-on").checked = cfg.overlay.enabled;
+  $("engine-toggle").textContent = c.engineStopped ? "Start engine" : "Stop engine";
+  $("engine-toggle").classList.toggle("stopped", c.engineStopped);
+  $("scan-now").disabled = !c.pageAvailable;
+  $("auto-detect").disabled = !c.pageAvailable;
+  $("select-board").disabled = !c.pageAvailable;
+
+  const board = c.board;
+  $("turn").textContent = board ? (board.turn ? "White to move" : "Black to move") : "White to move";
+  $("turn").disabled = !board;
+  $("flip").textContent = cfg.board.flipped ? "Black at bottom" : "White at bottom";
+  for (const box of document.querySelectorAll("[data-right]")) {
+    box.checked = !!board && board.castlingText().includes(box.dataset.right);
+    box.disabled = !board;
+  }
+  if (document.activeElement !== $("fen")) $("fen").value = board ? board.fen() : "";
+  $("last-move").textContent = c.lastMove && board ? `Last move ${squareName(c.lastMove.from)}–${squareName(c.lastMove.to)}` : "Last move —";
+
+  if (document.activeElement !== $("depth")) {
+    $("depth").value = cfg.engine.depth;
+    $("depth-out").textContent = String(cfg.engine.depth);
+  }
+  if (document.activeElement !== $("movetime")) {
+    $("movetime").value = thinkTimeIndex(cfg.engine.movetime_ms);
+    $("movetime-out").textContent = formatThinkTime(cfg.engine.movetime_ms);
+  }
+
+  // Best move and evaluation.
+  const info = c.bestInfo || {};
+  const move = c.bestMove();
+  const final = !c.thinking && info.final;
+  $("best-label").textContent = c.analysisPaused ? "WAITING FOR YOUR TURN" : c.thinking ? "THINKING" : "BEST MOVE";
+  $("best-move").textContent = move && board ? board.san(move) : "—";
+  $("eval-value").textContent = info.best_move ? formatEval(info.score_cp, info.mate) : "—";
+  const bits = [];
+  if (info.best_move) {
+    bits.push(info.engine || ENGINE_NAME);
+    if (info.depth) bits.push(`depth ${info.depth}`);
+    if (info.pondered) bits.push("prepared");
+  } else if (c.engineStopped) bits.push("Engine stopped");
+  $("engine-meta").textContent = bits.join(" · ");
+  $("pv").textContent = board && info.pv ? pvSan(board, info.pv) : "";
+  const lines = $("lines");
+  lines.replaceChildren();
+  if (final && board && info.lines && info.lines.length > 1) {
+    const colours = [cfg.overlay.color, cfg.overlay.color_2, cfg.overlay.color_3];
+    info.lines.slice(0, 3).forEach((line, i) => {
+      const row = document.createElement("div");
+      const disc = document.createElement("span");
+      disc.className = "disc";
+      disc.style.background = colours[i] || "#888";
+      disc.textContent = String(i + 1);
+      let san = line.best_move;
+      try {
+        san = board.san(Move.fromUci(line.best_move));
+      } catch {
+        // keep UCI
+      }
+      row.append(disc, `${san}  ${formatEval(line.score_cp, line.mate)}`);
+      lines.appendChild(row);
+    });
+  }
+  let pawns = 0;
+  if (info.mate !== null && info.mate !== undefined) pawns = info.mate > 0 ? 10 : -10;
+  else if (typeof info.score_cp === "number") pawns = info.score_cp / 100;
+  const share = 50 + 50 * (2 / (1 + Math.exp(-0.45 * pawns)) - 1);
+  $("eval-fill").style.height = `${Math.max(2, Math.min(98, share))}%`;
+
+  // Recognition summary.
+  const counts = c.library.counts;
+  const learned = Object.keys(counts).length;
+  let text = learned ? `${c.library.length} template samples for ${learned} piece types.` : "No piece set learned yet. A starting position or the built-in model teaches it.";
+  if (c.classification) {
+    text += ` Confidence ${Math.round(c.classification.averageConfidence * 100)}%`;
+    if (c.classification.unknown) text += `, ${c.classification.unknown} unknown squares`;
+    text += ".";
+  }
+  $("recognition").textContent = text;
+  $("fix-pieces").disabled = !c.hasBoard;
+  $("recalibrate").disabled = !c.hasBoard;
+
+  renderShortcuts();
+  drawPreview();
+  if (c.labelRequest && !$("label-dialog").open) openLabels(c.labelRequest);
+}
+
+function renderShortcuts() {
+  const table = $("shortcuts");
+  table.replaceChildren();
+  for (const { label, key } of host.shortcuts()) {
+    const tr = document.createElement("tr");
+    const a = document.createElement("td");
+    a.textContent = label;
+    const b = document.createElement("td");
+    b.textContent = key || "not set";
+    if (!key) b.className = "unset";
+    tr.append(a, b);
+    table.appendChild(tr);
+  }
+}
+
+// ------------------------------------------------------------------ labelling dialog
+function thumbUrl(img) {
+  const canvas = document.createElement("canvas");
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const data = new ImageData(img.width, img.height);
+  for (let i = 0, j = 0; i < img.data.length; i += 3, j += 4) {
+    data.data[j] = img.data[i];
+    data.data[j + 1] = img.data[i + 1];
+    data.data[j + 2] = img.data[i + 2];
+    data.data[j + 3] = 255;
+  }
+  canvas.getContext("2d").putImageData(data, 0, 0);
+  return canvas.toDataURL();
+}
+
+function openLabels(request) {
+  const dialog = $("label-dialog");
+  $("label-title").textContent = request.title;
+  const occupied = request.groups.reduce((n, g) => n + g.length, 0);
+  $("label-summary").textContent =
+    `${request.groups.length} visually distinct piece groups across ${occupied} occupied squares. ` +
+    "Pick the piece for each group, or mark it Ignore / empty.";
+  const list = $("label-groups");
+  list.replaceChildren();
+  request.groups.forEach((cells, n) => {
+    const row = document.createElement("div");
+    row.className = "group";
+    const thumbs = document.createElement("div");
+    thumbs.className = "thumbs";
+    for (const idx of cells.slice(0, 3)) {
+      const f = request.extracted.features[idx];
+      if (!f.thumb) continue;
+      const img = document.createElement("img");
+      img.src = thumbUrl(f.thumb);
+      img.alt = squareName(squareForIndex(idx));
+      thumbs.appendChild(img);
+    }
+    if (cells.length > 3) {
+      const more = document.createElement("span");
+      more.className = "muted small";
+      more.textContent = `+${cells.length - 3}`;
+      thumbs.appendChild(more);
+    }
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const name = document.createElement("div");
+    name.textContent = `Group ${n + 1} · ${cells.length} square${cells.length === 1 ? "" : "s"}`;
+    const squares = document.createElement("div");
+    squares.className = "squares";
+    squares.textContent = cells.map((i) => squareName(squareForIndex(i))).join(" ");
+    const select = document.createElement("select");
+    select.dataset.group = String(n);
+    const options = [["", "— choose piece —"], ["ignore", "Ignore / empty"], ["?", "Unknown"]];
+    for (const label of PIECE_LABELS) options.push([label, `${GLYPHS[label]}  ${PIECE_NAMES[label]}`]);
+    for (const [value, text] of options) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      select.appendChild(opt);
+    }
+    // Prefill from the current read, then from the learned templates.
+    const guessFrom = (grid) => {
+      if (!grid) return null;
+      const counts = {};
+      for (const i of cells) {
+        const v = grid[i];
+        if (v && v !== "?" && v !== "ignore") counts[v] = (counts[v] || 0) + 1;
+      }
+      const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+      return best ? best[0] : null;
+    };
+    select.value = guessFrom(request.initialLabels) || guessFrom(request.libraryGuess) || "";
+    select.onchange = updateLabelStatus;
+    meta.append(name, squares, select);
+    row.append(thumbs, meta);
+    list.appendChild(row);
+  });
+  for (const radio of document.querySelectorAll("[name=label-turn]")) radio.checked = radio.value === request.turn;
+  updateLabelStatus();
+  dialog.showModal();
+}
+
+function assignedLabels() {
+  const request = controller.labelRequest;
+  const labels = new Array(64).fill(null);
+  for (const select of $("label-groups").querySelectorAll("select")) {
+    const value = select.value;
+    const cells = request.groups[Number(select.dataset.group)];
+    for (const i of cells) labels[i] = value === "ignore" || value === "" ? null : value;
+  }
+  return labels;
+}
+
+function updateLabelStatus() {
+  const labels = assignedLabels();
+  const status = $("label-status");
+  const unassigned = [...$("label-groups").querySelectorAll("select")].filter((s) => !s.value).length;
+  if (unassigned) {
+    status.textContent = `${unassigned} group${unassigned === 1 ? "" : "s"} still need a piece.`;
+    status.className = "small warn";
+  } else if (!labels.includes("K") || !labels.includes("k")) {
+    status.textContent = "Both kings must be assigned before analysis can run.";
+    status.className = "small warn";
+  } else {
+    status.textContent = "Both kings assigned — ready to save.";
+    status.className = "small ok";
+  }
+}
+
+function closeLabels(save) {
+  const dialog = $("label-dialog");
+  if (!save) {
+    dialog.close();
+    controller.applyLabels(null);
+    return;
+  }
+  const unassigned = [...$("label-groups").querySelectorAll("select")].filter((s) => !s.value);
+  if (unassigned.length) {
+    updateLabelStatus();
+    return;
+  }
+  const labels = assignedLabels();
+  if ((!labels.includes("K") || !labels.includes("k")) && !confirm("The white and black king must both be assigned. Save anyway?")) return;
+  const turn = document.querySelector("[name=label-turn]:checked")?.value || "white";
+  dialog.close();
+  controller.applyLabels(labels, turn);
+}
+
+// ------------------------------------------------------------------ settings
+const SETTINGS = [
+  ["Overlay", [
+    ["overlay.color", "color", "Best move arrow"],
+    ["overlay.arrows", "select", "Arrows", [[1, "Best move only"], [2, "Best + 1 runner-up"], [3, "Best + 2 runner-ups"]]],
+    ["overlay.color_2", "color", "Second-best arrow"],
+    ["overlay.color_3", "color", "Third-best arrow"],
+    ["overlay.candidates", "number", "Candidate moves while thinking (0 = off)", 0, 10],
+    ["overlay.color_candidates", "color", "Candidate arrows"],
+    ["overlay.keep_candidates", "check", "Keep candidate arrows after the search"],
+    ["overlay.width", "number", "Arrow width", 3, 24],
+    ["overlay.opacity", "number", "Opacity", 0.15, 1, 0.05],
+    ["overlay.animate", "check", "Animate new arrows"],
+    ["overlay.show_hud", "check", "Show the move panel under the board"],
+    ["overlay.show_buttons", "check", "Buttons on the move panel"],
+    ["overlay.show_coordinates", "check", "Draw coordinates"],
+    ["overlay.outline_board", "check", "Keep the board outline when the overlay is off"],
+    ["overlay.color_outline", "color", "Board outline"],
+    ["overlay.only_my_turn", "check", "Only show advice on my turn"],
+    ["overlay.show_opponent_best", "check", "Show the opponent's best reply"],
+  ]],
+  ["Engine", [
+    ["engine.ponder", "check", "Think ahead on the opponent's turn"],
+    ["engine.hash_mb", "number", "Hash (MB, applies after reopening the panel)", 16, 512],
+  ]],
+  ["Following the board", [
+    ["capture.auto_detect", "check", "Look for the board automatically on chess sites"],
+    ["capture.poll_ms", "number", "Re-check the board every (ms)", 600, 30000, 100, "Boards drawn on a canvas are only seen by this check."],
+  ]],
+  ["Sounds", [
+    ["ui.sounds_enabled", "check", "Play sounds"],
+    ["ui.sound_volume", "number", "Volume (%)", 0, 100],
+    ...Object.entries(SOUND_EVENTS).map(([event, [label]]) => [`ui.sounds.${event}`, "sound", label]),
+  ]],
+  ["Recognition", [
+    ["recognition.learn_during_play", "check", "Learn piece appearances from confirmed moves", null, null, null, null, true],
+    ["recognition.score_threshold", "number", "Match threshold", 0.4, 0.95, 0.01, null, true],
+    ["recognition.cluster_threshold", "number", "Grouping threshold", 0.8, 0.995, 0.005, null, true],
+    ["capture.pixel_change_threshold", "number", "Change sensitivity (% of pixels)", 0, 20, 0.05, null, true],
+    ["clear-learned", "button", "Clear learned pieces", null, null, null, null, true],
+  ]],
+];
+
+const getPath = (obj, path) => path.split(".").reduce((o, k) => o?.[k], obj);
+function setPath(obj, path, value) {
+  const keys = path.split(".");
+  const last = keys.pop();
+  keys.reduce((o, k) => o[k], obj)[last] = value;
+}
+
+function buildSettings() {
+  const form = $("settings-form");
+  form.replaceChildren();
+  for (const [title, fields] of SETTINGS) {
+    const set = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = title;
+    set.appendChild(legend);
+    for (const [path, type, label, a, b, step, hint, advanced] of fields) {
+      const row = document.createElement("label");
+      row.className = `field${type === "check" ? " check" : ""}${advanced ? " advanced" : ""}`;
+      let input;
+      if (type === "button") {
+        input = document.createElement("button");
+        input.type = "button";
+        input.textContent = label;
+        input.onclick = () => {
+          if (confirm("Forget every learned piece appearance?")) controller.clearLearnedPieces();
+        };
+        row.appendChild(input);
+        set.appendChild(row);
+        continue;
+      }
+      const text = document.createElement("span");
+      text.textContent = label;
+      if (type === "select" || type === "sound") {
+        input = document.createElement("select");
+        const opts = type === "select" ? a : [["none", "No sound"], ...BUNDLED_SOUNDS.map((k) => [k, soundLabel(k)])];
+        for (const [value, name] of opts) {
+          const o = document.createElement("option");
+          o.value = String(value);
+          o.textContent = name;
+          input.appendChild(o);
+        }
+      } else {
+        input = document.createElement("input");
+        input.type = type === "check" ? "checkbox" : type === "color" ? "color" : "number";
+        if (type === "number") {
+          input.min = a;
+          input.max = b;
+          input.step = step || 1;
+        }
+      }
+      input.dataset.path = path;
+      input.dataset.type = type;
+      if (type === "check") row.append(input, text);
+      else row.append(text, input);
+      if (hint) {
+        const h = document.createElement("span");
+        h.className = "hint";
+        h.textContent = hint;
+        row.appendChild(h);
+      }
+      set.appendChild(row);
+    }
+    form.appendChild(set);
+  }
+  const adv = document.createElement("label");
+  adv.className = "field check";
+  adv.innerHTML = '<input type="checkbox" data-path="ui.show_advanced" data-type="check" /><span>Show advanced settings</span>';
+  form.appendChild(adv);
+  form.addEventListener("change", (event) => {
+    const input = event.target;
+    const path = input.dataset.path;
+    if (!path) return;
+    const type = input.dataset.type;
+    let value;
+    if (type === "check") value = input.checked;
+    else if (type === "number" || (type === "select" && path !== "ui.sounds")) value = Number(input.value);
+    else value = input.value;
+    if (type === "number") value = Math.max(Number(input.min), Math.min(Number(input.max), value));
+    setPath(controller.cfg, path, value);
+    if (type === "sound" && controller.cfg.ui.sounds_enabled) sounds.play(value, controller.cfg.ui.sound_volume);
+    form.classList.toggle("show-advanced", controller.cfg.ui.show_advanced);
+    host.saveConfig(controller.cfg);
+    controller._updateTimers();
+    if (path.startsWith("overlay.") || path.startsWith("engine.")) {
+      if (controller.board && (path === "overlay.arrows" || path === "overlay.candidates" || path.startsWith("engine.") || path.includes("my_turn") || path.includes("opponent"))) {
+        controller._beginAnalysis();
+      }
+      controller.updateOverlay();
+    }
+    controller._touch();
+  });
+}
+
+function fillSettings() {
+  const form = $("settings-form");
+  for (const input of form.querySelectorAll("[data-path]")) {
+    const value = getPath(controller.cfg, input.dataset.path);
+    if (input.dataset.type === "check") input.checked = !!value;
+    else input.value = String(value);
+  }
+  form.classList.toggle("show-advanced", controller.cfg.ui.show_advanced);
+}
+
+function showSettings(open) {
+  $("settings").hidden = !open;
+  $("main").hidden = open;
+  if (open) fillSettings();
+}
+
+// ------------------------------------------------------------------ start
+async function main() {
+  $("version").textContent = `Version ${VERSION}`;
+  windowId = (await chrome.windows.getCurrent()).id;
+  store = new Store(chrome.storage.local);
+  const [cfg, templates] = await Promise.all([store.loadConfig(), store.loadTemplates()]);
+  const library = TemplateLibrary.fromJSON(templates);
+  let autoPieces;
+  try {
+    autoPieces = new AutoPieceIdentifier(await loadPieceModel(urlFor));
+  } catch (error) {
+    console.error("Piece model failed to load", error);
+    autoPieces = new AutoPieceIdentifier(null);
+  }
+  const engine = new Engine(() => new Worker(urlFor(STOCKFISH)));
+  engine.hashMb = cfg.engine.hash_mb;
+  controller = new Controller({ cfg, library, autoPieces, engine, host });
+  controller.addEventListener("change", render);
+  commands = await chrome.commands.getAll();
+  for (const event of Object.keys(SOUND_EVENTS)) if (cfg.ui.sounds_enabled) sounds.preload(cfg.ui.sounds[event]);
+
+  wireButtons();
+  buildSettings();
+  render();
+
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (!msg) return;
+    if (msg.source === "chess-helper-page") {
+      if (!sender.tab || sender.tab.id !== tabId) return;
+      if (msg.type === "activity") controller.pageActivity();
+      else if (msg.type === "boardLost") controller.boardLost();
+      else if (msg.type === "button" && actions[msg.action]) run(actions[msg.action]);
+    } else if (msg.source === "chess-helper-background" && msg.type === "command") {
+      if (msg.windowId !== undefined && msg.windowId !== windowId) return;
+      const action = actions[msg.command];
+      if (action) {
+        if (controller.cfg.ui.sounds_enabled) sounds.play(controller.cfg.ui.sounds.hotkey, controller.cfg.ui.sound_volume);
+        run(action);
+      }
+    }
+  });
+  chrome.tabs.onActivated.addListener((info) => {
+    if (info.windowId === windowId) bindActiveTab();
+  });
+  chrome.tabs.onUpdated.addListener((id, change) => {
+    if (id !== tabId) return;
+    if (change.status === "loading" && change.url) controller.pageChanged({ available: false });
+    if (change.status === "complete") bindActiveTab();
+  });
+  // Shortcut changes made at chrome://extensions/shortcuts show up on focus.
+  window.addEventListener("focus", async () => {
+    commands = await chrome.commands.getAll();
+    renderShortcuts();
+    controller.updateOverlay();
+  });
+  window.addEventListener("pagehide", () => {
+    store.flush();
+    sendToTab({ type: "overlay", model: { visible: false } }).catch(() => {});
+    controller.dispose();
+  });
+
+  if (cfg.ui.last_seen_version !== VERSION) {
+    $("whats-new-version").textContent = VERSION;
+    const ul = document.createElement("ul");
+    for (const line of WHATS_NEW) {
+      const li = document.createElement("li");
+      li.textContent = line;
+      ul.appendChild(li);
+    }
+    $("whats-new-body").replaceChildren(ul);
+    $("whats-new").showModal();
+  }
+  await bindActiveTab();
+}
+
+main().catch((error) => {
+  console.error(error);
+  $("status").textContent = "Error";
+  $("footer").textContent = `Chess Helper could not start: ${error.message || error}`;
+});
