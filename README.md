@@ -74,7 +74,7 @@ Chrome pages, the Web Store and boards inside iframes can't be read. The
 extension bundles Stockfish 19 lite (WebAssembly, GPLv3) unmodified; see
 `extension/vendor/README.md`.
 
-Development: `cd extension && node --test tests/` runs the tests (they compare
+Development: `cd extension && node --test tests/*.test.mjs` runs the tests (they compare
 the JavaScript vision code with the Python original using fixtures from
 `tools/export_js_fixtures.py`). `node extension/build.mjs` writes the zip.
 Pushing a tag `extension-v<version>` publishes it as its own release.

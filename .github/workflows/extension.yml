@@ -35,7 +35,7 @@ jobs:
           fi
       - name: Tests
         working-directory: extension
-        run: node --test tests/
+        run: node --test tests/*.test.mjs
       - name: Package
         run: |
           node extension/build.mjs out
