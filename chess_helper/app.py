@@ -56,7 +56,7 @@ from .position import build_board_from_classification, describe_status, match_ob
 from .settings_ui import SettingsDialog
 from .theme import apply_theme
 from .update_ui import UpdateManager
-from . import updater
+from . import migration, updater
 from .vision import (
     Classification,
     ExtractedBoard,
@@ -2102,16 +2102,77 @@ def _setup_logging() -> None:
         pass
 
 
+def _offer_old_folder_cleanup(window, moved: Optional[migration.Migration]) -> None:
+    """Ask once whether to delete Chess Helper's old settings folder."""
+    if moved is not None and moved.error:
+        QMessageBox.warning(
+            window,
+            APP_NAME,
+            "DoBetter could not copy your settings from the old Chess Helper folder:\n"
+            f"{moved.old}\n\n({moved.error})\n\n"
+            "It is using the old folder for now and will try again the next time it starts. "
+            "Nothing was deleted.",
+        )
+        return
+    old = migration.pending_cleanup()
+    if old is None:
+        return
+    box = QMessageBox(window)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle(APP_NAME)
+    box.setText("Delete the old Chess Helper folder?")
+    box.setInformativeText(
+        "Chess Helper is now DoBetter, and its files have a new home:\n"
+        f"{appdata_dir()}\n\n"
+        "Your settings, learned pieces, sounds and Stockfish downloads were copied there from:\n"
+        f"{old}\n\n"
+        "DoBetter no longer uses the old folder. Delete it?"
+    )
+    delete = box.addButton("Delete old folder", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton("Keep it", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(delete)
+    box.exec()
+    if box.clickedButton() is delete:
+        problem = migration.delete_old_folder()
+        if problem:
+            logging.warning("Could not delete %s: %s", old, problem)
+            QMessageBox.warning(
+                window,
+                APP_NAME,
+                f"The old folder could not be deleted:\n{old}\n\n({problem})\n\n"
+                "DoBetter will ask again next time. You can also delete it yourself.",
+            )
+        else:
+            logging.info("Deleted the old settings folder %s", old)
+    else:
+        migration.keep_old_folder()
+        logging.info("Keeping the old settings folder %s", old)
+
+
 def run_app(argv: Optional[list[str]] = None) -> int:
     set_dpi_awareness()
     set_app_id()
+    # Before anything creates the new settings folder (logging, config).
+    try:
+        moved = migration.migrate()
+    except Exception as exc:  # never stop the app from starting
+        moved = None
+        migration_crash = exc
+    else:
+        migration_crash = None
     _setup_logging()
     logging.info("Starting %s %s", APP_NAME, APP_VERSION)
+    if migration_crash is not None:
+        logging.error("Settings folder migration failed: %s", migration_crash)
+    elif moved is not None and moved.error:
+        logging.error("Could not copy %s to %s: %s; using the old folder", moved.old, moved.new, moved.error)
+    elif moved is not None:
+        logging.info("Copied the settings folder %s to %s", moved.old, moved.new)
 
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
-    app.setOrganizationName("ChessHelper")
+    app.setOrganizationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
     icon_path = resource_path("assets/icon.ico")
@@ -2138,6 +2199,11 @@ def run_app(argv: Optional[list[str]] = None) -> int:
 
     sys.excepthook = excepthook
     window.show()
+
+    try:
+        _offer_old_folder_cleanup(window, moved)
+    except Exception:
+        logging.exception("Old settings folder check failed")
 
     updates = UpdateManager(controller, window, cfg)
     controller.updates = updates

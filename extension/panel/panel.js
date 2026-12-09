@@ -4,7 +4,7 @@
 import { Controller, formatEval } from "../lib/controller.js";
 import { Store, COMMAND_LABELS, SOUND_EVENTS, BUNDLED_SOUNDS, soundLabel, THINK_TIME_STEPS_MS, formatThinkTime, thinkTimeIndex } from "../lib/config.js";
 import { TabCapture, bitmapRegion, imageToBlob } from "../lib/capture.js";
-import { Engine, ENGINE_NAME } from "../lib/engine.js";
+import { Engine, ENGINE_NAMES } from "../lib/engine.js";
 import { AutoPieceIdentifier, loadPieceModel } from "../lib/pieceid.js";
 import { Sounds } from "../lib/sounds.js";
 import { GLYPHS, PIECE_LABELS, PIECE_NAMES, TemplateLibrary, squareForIndex } from "../lib/vision.js";
@@ -12,13 +12,18 @@ import { Move, squareName } from "../lib/chess.js";
 import { pvSan } from "../lib/position.js";
 
 const VERSION = chrome.runtime.getManifest().version;
-const STOCKFISH = "vendor/stockfish/stockfish-19-lite-single.js";
+const STOCKFISH = {
+  full: "vendor/stockfish/stockfish-19-single.js", // downloaded by fetch-stockfish.mjs
+  lite: "vendor/stockfish/stockfish-19-lite-single.js",
+};
+// Compiling the ~99 MB full engine can take a while on a slow Chromebook.
+const FULL_START_TIMEOUT_MS = 120000;
 // Sites where the panel looks for a board on its own; others need a click.
 const CHESS_HOSTS = ["lichess.org", "chess.com", "chess24.com", "chesstempo.com", "chessbase.com", "worldchess.com", "playstrategy.org", "chessable.com"];
 const WHATS_NEW = [
   "Chess Helper is now DoBetter, with a new logo. Your settings and learned pieces are kept.",
   "Works in Chrome, Brave, Edge and other Chromium browsers. It reads the board in your tab, follows the game and draws Stockfish's move on the page.",
-  "Stockfish 19 (lite, WebAssembly) runs inside your browser and thinks ahead on the opponent's turn. Nothing to download.",
+  "Full Stockfish 19 with its big network now runs inside your browser, and thinks ahead on the opponent's turn. Switch to the lite engine in Settings if your computer is slow.",
   "Keyboard shortcuts work inside the browser: Alt+Shift+S scans, Alt+Shift+A toggles auto-follow, Alt+Shift+H shows or hides the overlay. Change them with Change shortcuts under Keyboard shortcuts.",
 ];
 
@@ -26,6 +31,7 @@ const $ = (id) => document.getElementById(id);
 const urlFor = (path) => chrome.runtime.getURL(path);
 
 let controller;
+let engine;
 let store;
 let windowId;
 let tabId = null;
@@ -335,11 +341,12 @@ function render() {
   $("eval-value").textContent = info.best_move ? formatEval(info.score_cp, info.mate) : "—";
   const bits = [];
   if (info.best_move) {
-    bits.push(info.engine || ENGINE_NAME);
+    bits.push(info.engine || engine.name);
     if (info.depth) bits.push(`depth ${info.depth}`);
     if (info.pondered) bits.push("prepared");
   } else if (c.engineStopped) bits.push("Engine stopped");
   $("engine-meta").textContent = bits.join(" · ");
+  $("engine-name").textContent = engine.name;
   $("pv").textContent = board && info.pv ? pvSan(board, info.pv) : "";
   const lines = $("lines");
   lines.replaceChildren();
@@ -551,6 +558,7 @@ const SETTINGS = [
     ["overlay.show_opponent_best", "check", "Show the opponent's best reply"],
   ]],
   ["Engine", [
+    ["engine.variant", "select", "Stockfish (applies after reopening the panel)", [["full", "Full: strongest (big network)"], ["lite", "Lite: starts faster, a little weaker"]]],
     ["engine.ponder", "check", "Think ahead on the opponent's turn"],
     ["engine.hash_mb", "number", "Hash (MB, applies after reopening the panel)", 16, 512],
   ]],
@@ -647,7 +655,7 @@ function buildSettings() {
     const type = input.dataset.type;
     let value;
     if (type === "check") value = input.checked;
-    else if (type === "number" || (type === "select" && path !== "ui.sounds")) value = Number(input.value);
+    else if (type === "number" || (type === "select" && typeof getPath(controller.cfg, path) === "number")) value = Number(input.value);
     else value = input.value;
     if (type === "number") value = Math.max(Number(input.min), Math.min(Number(input.max), value));
     setPath(controller.cfg, path, value);
@@ -682,6 +690,28 @@ function showSettings(open) {
 }
 
 // ------------------------------------------------------------------ start
+async function packaged(file) {
+  try {
+    return (await fetch(urlFor(file))).ok;
+  } catch {
+    return false;
+  }
+}
+
+/** The chosen Stockfish; the full one falls back to lite if it is missing or can't start. */
+async function createEngine(variant) {
+  const lite = { createWorker: () => new Worker(urlFor(STOCKFISH.lite)), name: ENGINE_NAMES.lite };
+  if (variant === "full" && (await packaged(STOCKFISH.full))) {
+    return new Engine(() => new Worker(urlFor(STOCKFISH.full)), {
+      name: ENGINE_NAMES.full,
+      startTimeoutMs: FULL_START_TIMEOUT_MS,
+      fallback: lite,
+    });
+  }
+  return new Engine(lite.createWorker, { name: lite.name });
+}
+
+// ------------------------------------------------------------------ start
 async function main() {
   $("version").textContent = `Version ${VERSION}`;
   windowId = (await chrome.windows.getCurrent()).id;
@@ -695,7 +725,7 @@ async function main() {
     console.error("Piece model failed to load", error);
     autoPieces = new AutoPieceIdentifier(null);
   }
-  const engine = new Engine(() => new Worker(urlFor(STOCKFISH)));
+  engine = await createEngine(cfg.engine.variant);
   engine.hashMb = cfg.engine.hash_mb;
   controller = new Controller({ cfg, library, autoPieces, engine, host });
   controller.addEventListener("change", render);

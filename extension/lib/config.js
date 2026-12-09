@@ -71,6 +71,9 @@ export function defaultConfig() {
       side_to_move: "white",
     },
     engine: {
+      // "full": Stockfish 19 with its big network (strongest, ~99 MB).
+      // "lite": the small network, quicker to start on slow machines.
+      variant: "full",
       depth: 18,
       movetime_ms: 2000,
       multipv: 1,
@@ -148,6 +151,7 @@ export function sanitize(data) {
   cfg.board.user_color = ["white", "black"].includes(b.user_color) ? b.user_color : d.board.user_color;
   cfg.board.side_to_move = ["white", "black"].includes(b.side_to_move) ? b.side_to_move : d.board.side_to_move;
 
+  cfg.engine.variant = ["full", "lite"].includes(e.variant) ? e.variant : d.engine.variant;
   cfg.engine.depth = num(e.depth, d.engine.depth, 1, 30);
   cfg.engine.movetime_ms = num(e.movetime_ms, d.engine.movetime_ms, 100, 60000);
   cfg.engine.multipv = num(e.multipv, d.engine.multipv, 1, 3);

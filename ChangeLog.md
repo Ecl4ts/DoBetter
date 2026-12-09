@@ -5,11 +5,17 @@ DoBetter shows this file's newest section the first time a new version is opened
 ## 26.2.2 — 2026-12-09
 
 ### Chess Helper is now DoBetter
-- **New name.** Chess Helper is now called DoBetter: in the app, the downloads (`DoBetter-<version>-…`) and the Linux app menu. Your settings, learned pieces and Stockfish downloads are kept, and updates from earlier versions install as usual.
+- **New name.** Chess Helper is now called DoBetter: in the app, the downloads (`DoBetter-<version>-…`) and the Linux app menu. Updates from earlier versions install as usual.
+- **New settings folder.** Settings now live in `%APPDATA%\DoBetter` (`~/.dobetter` on macOS and Linux). On the first start, DoBetter copies everything from the old `ChessHelper` folder (settings, learned pieces, sounds, Stockfish downloads), then asks whether to delete the old folder. Nothing is deleted without your OK.
 - **New logo.** A white question mark on black, used for the app, the taskbar and tray, and the browser extension.
+
+### Stockfish downloads
+- **Choose which Stockfish to download.** Settings → Engine has a **Download for** list with every official build: Windows x86-64 and ARM64, Linux x86-64, ARM64 and RISC-V 64, and macOS. The one for your computer is picked for you (including Windows on ARM), and you can choose another.
+- The Stockfish download now works on macOS and Linux too, not just Windows.
 
 ### Browser extension
 - **Works in Chrome, Brave, Edge and other Chromium browsers.** The download is now `DoBetter-<version>-chrome-extension.zip`. Unzip it, open your browser's extensions page (`chrome://extensions`, `brave://extensions` or `edge://extensions`), turn on **Developer mode** and choose **Load unpacked**.
+- **Full Stockfish 19.** The extension now runs the full Stockfish 19 with its big network instead of the lite one, so its moves and evaluations match desktop Stockfish much more closely. On a slow computer, choose **Lite** in Settings → Engine; if the full engine can't start, DoBetter switches to lite by itself. The download is larger because of it (about 99 MB of engine).
 - Messages in the panel talk about "your browser" instead of only Chrome.
 
 ### Linux

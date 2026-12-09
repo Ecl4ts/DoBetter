@@ -5,10 +5,12 @@ import os
 import sys
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 APP_NAME = "DoBetter"
-APP_ID = "ChessHelper"
+APP_ID = "DoBetter"
+# The settings folder's name before the rename; see migration.py.
+LEGACY_APP_ID = "ChessHelper"
 APP_VERSION = "26.2.2"
 
 DEFAULT_HOTKEYS = {
@@ -64,9 +66,23 @@ def format_think_time(ms: int) -> str:
     return f"{seconds:.0f} s"
 
 
-def appdata_dir() -> Path:
+def data_folder(app_id: str = APP_ID) -> Path:
+    """Where ``app_id`` keeps its files: %APPDATA%\\<id>, or ~/.<id> without APPDATA."""
     base = os.environ.get("APPDATA")
-    path = Path(base) / APP_ID if base else Path.home() / f".{APP_ID.lower()}"
+    return Path(base) / app_id if base else Path.home() / f".{app_id.lower()}"
+
+
+_folder_override: Optional[Path] = None
+
+
+def use_data_folder(path: Optional[Path]) -> None:
+    """Work from ``path`` instead (the old folder, when copying it failed)."""
+    global _folder_override
+    _folder_override = path
+
+
+def appdata_dir() -> Path:
+    path = _folder_override or data_folder()
     path.mkdir(parents=True, exist_ok=True)
     return path
 

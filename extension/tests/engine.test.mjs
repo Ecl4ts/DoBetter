@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Board, Move } from "../lib/chess.js";
-import { Engine, parseInfo } from "../lib/engine.js";
+import { Engine, ENGINE_NAMES, parseInfo } from "../lib/engine.js";
 
 /** Answers like Stockfish: the first legal moves as lines, +30cp for the mover. */
 function fakeWorker(log = []) {
@@ -92,4 +92,56 @@ test("pondered replies answer instantly", async () => {
   const result = await new Promise((resolve) => engine.analyze(child.fen(), cfg, { onDone: resolve }));
   assert.equal(result.pondered, true);
   assert.equal(log.filter((l) => l.startsWith("go")).length, goes, "no new search was needed");
+});
+
+/** A worker that never answers, like an engine that can't load its network. */
+function silentWorker(log) {
+  return { onmessage: null, onerror: null, terminate() { log.push("terminated"); }, postMessage(text) { log.push(`silent:${text}`); } };
+}
+
+/** A worker that fails as soon as it is created. */
+function brokenWorker() {
+  const worker = { onmessage: null, onerror: null, terminate() {}, postMessage() {
+    setTimeout(() => worker.onerror?.({ message: "out of memory" }), 0);
+  } };
+  return worker;
+}
+
+function analyse(engine, fen) {
+  return new Promise((resolve, reject) => {
+    engine.analyze(fen, { depth: 12, movetimeMs: 100, multipv: 1 }, { onDone: resolve, onError: reject });
+  });
+}
+
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+test("results carry the engine's name", async () => {
+  const engine = new Engine(() => fakeWorker(), { name: ENGINE_NAMES.full });
+  const result = await analyse(engine, START);
+  assert.equal(result.engine, "Stockfish 19");
+  engine.terminate();
+});
+
+test("an engine that never starts falls back to lite", async () => {
+  const log = [];
+  const engine = new Engine(() => silentWorker(log), {
+    name: ENGINE_NAMES.full,
+    startTimeoutMs: 30,
+    fallback: { createWorker: () => fakeWorker(log), name: ENGINE_NAMES.lite },
+  });
+  const result = await analyse(engine, START);
+  assert.equal(engine.name, "Stockfish 19 lite");
+  assert.equal(result.engine, "Stockfish 19 lite");
+  assert.ok(log.includes("terminated"));
+  engine.terminate();
+});
+
+test("an engine that crashes on start falls back to lite", async () => {
+  const engine = new Engine(brokenWorker, {
+    name: ENGINE_NAMES.full,
+    fallback: { createWorker: () => fakeWorker(), name: ENGINE_NAMES.lite },
+  });
+  const result = await analyse(engine, START);
+  assert.equal(result.engine, "Stockfish 19 lite");
+  engine.terminate();
 });

@@ -59,7 +59,7 @@ jobs:
           Start-Sleep -Seconds 15
           $alive = -not $p.HasExited
           if ($alive) { taskkill /T /F /PID $p.Id | Out-Null }
-          Get-ChildItem -Recurse "$env:APPDATA\ChessHelper" -Filter *.log -ErrorAction SilentlyContinue | Get-Content
+          Get-ChildItem -Recurse "$env:APPDATA\DoBetter" -Filter *.log -ErrorAction SilentlyContinue | Get-Content
           if (-not $alive) { throw "DoBetter exited early with code $($p.ExitCode)" }
       - name: Rename
         shell: bash
@@ -93,7 +93,7 @@ jobs:
           pid=$!
           sleep 15
           if kill -0 "$pid" 2>/dev/null; then alive=1; kill "$pid"; else alive=0; fi
-          cat ~/.chesshelper/*.log 2>/dev/null || true
+          cat ~/.dobetter/*.log 2>/dev/null || true
           [ "$alive" = 1 ] || { echo "::error::DoBetter exited early"; exit 1; }
       - name: Zip the app
         run: |
@@ -135,7 +135,7 @@ jobs:
           set +e
           xvfb-run -a timeout 15 ./dist/chess-helper
           code=$?
-          cat ~/.chesshelper/*.log 2>/dev/null
+          cat ~/.dobetter/*.log 2>/dev/null
           [ "$code" = 124 ] || { echo "::error::DoBetter exited early with code $code"; exit 1; }
       - name: Package (.tar.gz, .deb, .rpm, Arch, AppImage)
         run: |
@@ -204,6 +204,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
+      - name: Download the full Stockfish 19
+        run: node extension/fetch-stockfish.mjs
       - name: Tests
         working-directory: extension
         run: node --test tests/*.test.mjs
@@ -245,7 +247,7 @@ jobs:
           set +e
           xvfb-run -a timeout 15 ./dist/chess-helper
           code=$?
-          cat ~/.chesshelper/*.log 2>/dev/null
+          cat ~/.dobetter/*.log 2>/dev/null
           [ "$code" = 124 ] || { echo "::error::DoBetter exited early with code $code"; exit 1; }
       - name: Package (.tar.gz, .deb)
         run: |

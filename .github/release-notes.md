@@ -26,7 +26,7 @@ The extension works in Google Chrome and in Chromium-based browsers such as Brav
 
 Shortcuts: `Alt+Shift+S` scans, `Alt+Shift+A` toggles auto-follow, `Alt+Shift+H` shows or hides the overlay. Keep the panel open while you play, and keep the whole board visible. School or work computers may block Developer mode for extensions. Firefox and Safari are not supported.
 
-Stockfish 19 (lite, WebAssembly, GPLv3) is included unmodified as a separate program; its license is in `vendor/stockfish/Copying.txt` and its source is at https://github.com/official-stockfish/Stockfish and https://github.com/nmrugg/stockfish.js.
+Stockfish 19 (full and lite, WebAssembly, GPLv3) is included unmodified as a separate program. Full is the default; choose Lite in Settings → Engine on a slow computer. Its license is in `vendor/stockfish/Copying.txt` and its source is at https://github.com/official-stockfish/Stockfish and https://github.com/nmrugg/stockfish.js.
 
 ## Windows
 

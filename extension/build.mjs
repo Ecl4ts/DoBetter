@@ -1,6 +1,7 @@
 // Package the extension: node build.mjs [output-dir] [file-name.zip]
 // Writes DoBetter-Extension-<version>.zip (load it unpacked after
 // unzipping, or upload it to the Chrome Web Store). No dependencies.
+// Run node extension/fetch-stockfish.mjs first: the full engine isn't in git.
 
 import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from "node:fs";
 import { deflateRawSync, crc32 } from "node:zlib";
@@ -8,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const SKIP = new Set(["tests", "node_modules", "build.mjs", "package.json", "package-lock.json", ".DS_Store"]);
+const SKIP = new Set(["tests", "node_modules", "build.mjs", "fetch-stockfish.mjs", "package.json", "package-lock.json", ".DS_Store"]);
 
 function walk(dir, base = "") {
   const out = [];
@@ -83,6 +84,11 @@ const files = walk(ROOT);
 files.push(["LICENSE", path.join(ROOT, "..", "LICENSE")]);
 for (const required of ["manifest.json", "background.js", "panel/panel.html", "content/overlay.js", "model/piece_model.bin", "vendor/stockfish/stockfish-19-lite-single.wasm"]) {
   if (!files.some(([name]) => name === required)) throw new Error(`Missing ${required}`);
+}
+for (const required of ["vendor/stockfish/stockfish-19-single.js", "vendor/stockfish/stockfish-19-single.wasm"]) {
+  if (!files.some(([name]) => name === required)) {
+    throw new Error(`Missing ${required}: run node extension/fetch-stockfish.mjs first`);
+  }
 }
 const target = path.join(outDir, process.argv[3] || `DoBetter-Extension-${manifest.version}.zip`);
 writeFileSync(target, zip(files));

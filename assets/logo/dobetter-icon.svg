@@ -1,6 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- A white question mark on black. Drawn as shapes, so it looks the same everywhere. -->
+  <!-- A white question mark on a black chessboard. Drawn as shapes, so it looks the same everywhere. -->
+  <defs>
+    <clipPath id="tile">
+      <rect x="8" y="8" width="240" height="240" rx="56"/>
+    </clipPath>
+  </defs>
   <rect x="8" y="8" width="240" height="240" rx="56" fill="#000000"/>
+  <g clip-path="url(#tile)" fill="#1C1C1C">
+      <rect x="38" y="8" width="30" height="30"/>
+      <rect x="98" y="8" width="30" height="30"/>
+      <rect x="158" y="8" width="30" height="30"/>
+      <rect x="218" y="8" width="30" height="30"/>
+      <rect x="8" y="38" width="30" height="30"/>
+      <rect x="68" y="38" width="30" height="30"/>
+      <rect x="128" y="38" width="30" height="30"/>
+      <rect x="188" y="38" width="30" height="30"/>
+      <rect x="38" y="68" width="30" height="30"/>
+      <rect x="98" y="68" width="30" height="30"/>
+      <rect x="158" y="68" width="30" height="30"/>
+      <rect x="218" y="68" width="30" height="30"/>
+      <rect x="8" y="98" width="30" height="30"/>
+      <rect x="68" y="98" width="30" height="30"/>
+      <rect x="128" y="98" width="30" height="30"/>
+      <rect x="188" y="98" width="30" height="30"/>
+      <rect x="38" y="128" width="30" height="30"/>
+      <rect x="98" y="128" width="30" height="30"/>
+      <rect x="158" y="128" width="30" height="30"/>
+      <rect x="218" y="128" width="30" height="30"/>
+      <rect x="8" y="158" width="30" height="30"/>
+      <rect x="68" y="158" width="30" height="30"/>
+      <rect x="128" y="158" width="30" height="30"/>
+      <rect x="188" y="158" width="30" height="30"/>
+      <rect x="38" y="188" width="30" height="30"/>
+      <rect x="98" y="188" width="30" height="30"/>
+      <rect x="158" y="188" width="30" height="30"/>
+      <rect x="218" y="188" width="30" height="30"/>
+      <rect x="8" y="218" width="30" height="30"/>
+      <rect x="68" y="218" width="30" height="30"/>
+      <rect x="128" y="218" width="30" height="30"/>
+      <rect x="188" y="218" width="30" height="30"/>
+  </g>
   <path d="M90 100 C90 72 108 54 130 54 C154 54 170 70 170 92 C170 112 158 122 146 130 C136 137 130 144 130 160"
         fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
   <circle cx="130" cy="200" r="17" fill="#FFFFFF"/>

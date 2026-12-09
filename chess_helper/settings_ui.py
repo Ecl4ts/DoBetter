@@ -33,13 +33,16 @@ from .config import (
     THINK_TIME_STEPS_MS,
     SOUND_EVENTS,
     Config,
+    appdata_dir,
     format_think_time,
 )
 from . import sounds
 from .engine import (
     STOCKFISH_GITHUB_URL,
-    STOCKFISH_ZIP_NAME,
+    BUILDS_BY_KEY,
+    STOCKFISH_BUILDS,
     StockfishDownloader,
+    detect_stockfish_build,
     find_stockfish,
     stockfish_hint_problem,
 )
@@ -332,23 +335,36 @@ class SettingsDialog(QDialog):
         layout.addWidget(self._micro("Stockfish"))
         path_row = QHBoxLayout()
         self.path_edit = QLineEdit(self.cfg.engine.stockfish_path)
-        self.path_edit.setPlaceholderText("Auto-detected — or choose stockfish.exe / its folder")
+        self.path_edit.setPlaceholderText("Auto-detected — or choose the Stockfish program / its folder")
         self.path_edit.setClearButtonEnabled(True)
         self.path_edit.textChanged.connect(lambda _text: self._probe_timer.start())
         path_row.addWidget(self.path_edit, 1)
         self.browse_button = make_button("Browse", "secondary", 30)
         self.browse_button.clicked.connect(self._browse_stockfish)
         path_row.addWidget(self.browse_button)
-        self.download_button = make_button("Download…", "secondary", 30)
-        if sys.platform == "win32":
-            self.download_button.setToolTip(
-                f"Download the latest official Stockfish for Windows from {STOCKFISH_GITHUB_URL}"
-            )
-        else:
-            self.download_button.setToolTip("Stockfish downloads are Windows-only. Install Stockfish with your package manager.")
-        self.download_button.clicked.connect(self._download_clicked)
-        path_row.addWidget(self.download_button)
         layout.addLayout(path_row)
+
+        # Which official build to download; this computer's is picked by default.
+        download_row = QHBoxLayout()
+        download_row.addWidget(QLabel("Download for"))
+        self.build_choice = QComboBox()
+        self.build_choice.setFixedHeight(30)
+        self._detected_build = detect_stockfish_build()
+        for build in STOCKFISH_BUILDS:
+            label = f"{build.label} (this computer)" if build is self._detected_build else build.label
+            self.build_choice.addItem(label, build.key)
+        self.build_choice.setCurrentIndex(self.build_choice.findData(self._detected_build.key))
+        self.build_choice.setToolTip(
+            "The official Stockfish build to download. DoBetter picks the one for this computer; "
+            "choose another only if you know you need it."
+        )
+        self.build_choice.currentIndexChanged.connect(lambda _i: self._refresh_stockfish_status())
+        download_row.addWidget(self.build_choice, 1)
+        self.download_button = make_button("Download…", "secondary", 30)
+        self.download_button.setToolTip(f"Download the latest official Stockfish from {STOCKFISH_GITHUB_URL}")
+        self.download_button.clicked.connect(self._download_clicked)
+        download_row.addWidget(self.download_button)
+        layout.addLayout(download_row)
 
         self.stockfish_status = QLabel("")
         self.stockfish_status.setProperty("role", "small")
@@ -422,6 +438,7 @@ class SettingsDialog(QDialog):
         self._stockfish_widgets: list[QWidget] = [
             self.path_edit,
             self.browse_button,
+            self.build_choice,
             self.download_button,
             self.depth_row,
             self.time_row,
@@ -736,7 +753,7 @@ class SettingsDialog(QDialog):
             "installing anything. You can also check from the tray menu."
         )
         layout.addWidget(self.check_updates)
-        note = QLabel("Settings, learned pieces, logs and debug images are stored in %APPDATA%\\ChessHelper.")
+        note = QLabel(f"Settings, learned pieces, logs and debug images are stored in {appdata_dir()}.")
         note.setProperty("role", "small")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -832,9 +849,8 @@ class SettingsDialog(QDialog):
         downloading = self._download is not None
         for widget in self._stockfish_widgets:
             widget.setEnabled(stockfish or (widget is self.download_button and downloading))
-        if sys.platform != "win32":
-            # The download is the Windows build of Stockfish.
-            self.download_button.setEnabled(False)
+        if downloading:
+            self.build_choice.setEnabled(False)
         for widget in self._builtin_widgets:
             widget.setEnabled(builtin)
         self._refresh_stockfish_status()
@@ -842,6 +858,9 @@ class SettingsDialog(QDialog):
     def _set_status(self, text: str, colour: str) -> None:
         self.stockfish_status.setText(text)
         self.stockfish_status.setStyleSheet(f"color: {colour};")
+
+    def _chosen_build(self):
+        return BUILDS_BY_KEY.get(self.build_choice.currentData(), self._detected_build)
 
     def _refresh_stockfish_status(self) -> None:
         if self._download is not None:
@@ -854,24 +873,29 @@ class SettingsDialog(QDialog):
         problem = stockfish_hint_problem(hint)
         found = find_stockfish(hint)
         if problem:
-            if found:
-                self._set_status(f"{problem} Auto-detected instead: {found}", DANGER)
-            else:
-                self._set_status(f"{problem} The built-in engine will be used.", DANGER)
+            text = f"{problem} Auto-detected instead: {found}" if found else f"{problem} The built-in engine will be used."
+            colour = DANGER
         elif found:
-            self._set_status(f"Found: {found}", ACCENT)
+            text, colour = f"Found: {found}", ACCENT
         else:
-            self._set_status(
-                "Stockfish not found — click Download…, or point to stockfish.exe. "
-                "Until then the built-in engine is used.",
-                TEXT_MUTED,
+            text = (
+                "Stockfish not found — click Download…, or choose the Stockfish program. "
+                "Until then the built-in engine is used."
             )
+            colour = TEXT_MUTED
+        build = self._chosen_build()
+        if build is not self._detected_build:
+            text += (
+                f"\nDownload: {build.label} is not the build for this computer "
+                f"({self._detected_build.label}), so it may not run here."
+            )
+            colour = DANGER
+        self._set_status(text, colour)
 
     def _browse_stockfish(self) -> None:
         start = self.path_edit.text().strip()
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Choose Stockfish executable", start, "Executable (*.exe);;All files (*)"
-        )
+        wanted = "Executable (*.exe);;All files (*)" if sys.platform == "win32" else "All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose the Stockfish program", start, wanted)
         if path:
             self.path_edit.setText(path)
             self._probe_timer.stop()
@@ -889,7 +913,7 @@ class SettingsDialog(QDialog):
         self.progress.setValue(0)
         self._set_status(f"Contacting GitHub ({STOCKFISH_GITHUB_URL})…", TEXT_MUTED)
         # No parent: the worker thread must never outlive its QObject.
-        self._download = StockfishDownloader()
+        self._download = StockfishDownloader(self._chosen_build())
         self._download.progress.connect(self._download_progress)
         self._download.finished.connect(self._download_finished)
         self._download.failed.connect(self._download_failed)
@@ -906,10 +930,17 @@ class SettingsDialog(QDialog):
             "DoBetter will download the official Stockfish engine from GitHub:<br><br>"
             f'<a href="{STOCKFISH_GITHUB_URL}">{STOCKFISH_GITHUB_URL}</a>'
         )
+        build = self._chosen_build()
+        mismatch = (
+            f"\n\nThis is not the build for this computer ({self._detected_build.label}), "
+            "so it may not run here."
+            if build is not self._detected_build
+            else ""
+        )
         box.setInformativeText(
-            f"File: {STOCKFISH_ZIP_NAME} (latest release, about 80 MB).\n"
-            "It is saved in DoBetter's settings folder and used instead of the built-in engine.\n\n"
-            "Do you want to download it?"
+            f"Build: {build.label}\nFile: {build.file} (latest release)\n\n"
+            "It is saved in DoBetter's settings folder and used instead of the built-in engine."
+            f"{mismatch}\n\nDo you want to download it?"
         )
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         for label in box.findChildren(QLabel):

@@ -6,7 +6,7 @@ A sound is named by a key:
 * ``"windows"`` - the Windows notification sound
 * ``"<stem>"`` - a bundled file, ``assets/sounds/<stem>.wav`` (the notification
   sounds from OpenCode, MIT-licensed)
-* ``"user:<file name>"`` - a file in ``%APPDATA%\\ChessHelper\\sounds``; Settings
+* ``"user:<file name>"`` - a file in ``%APPDATA%\\DoBetter\\sounds``; Settings
   copies custom sounds there so they keep working if the original moves.
 
 Playback goes through Windows MCI, which handles WAV, MP3 and WMA, lets

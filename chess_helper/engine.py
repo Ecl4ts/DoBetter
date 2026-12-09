@@ -3,12 +3,16 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import platform
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -25,10 +29,22 @@ USER_AGENT = f"DoBetter/{APP_VERSION}"
 _MIN_EXE_SIZE = 100_000
 
 
+def _looks_like_stockfish(path: Path) -> bool:
+    """A Stockfish program: stockfish*.exe on Windows; elsewhere also no extension."""
+    name = path.name.lower()
+    if "stockfish" not in name:
+        return False
+    if path.suffix.lower() == ".exe":
+        return True
+    # On Linux and macOS the program has no extension, e.g.
+    # stockfish-linux-x86-64-universal (files with a dot are docs or sources).
+    return sys.platform != "win32" and "." not in name
+
+
 def _stockfish_exes(folder: Path, newest_first: bool = False) -> list[Path]:
     """Executables in ``folder`` whose name looks like Stockfish."""
     try:
-        found = [p for p in folder.rglob("*.exe") if "stockfish" in p.name.lower()]
+        found = [p for p in folder.rglob("*") if p.is_file() and _looks_like_stockfish(p)]
     except OSError:
         return []
     if newest_first:
@@ -125,7 +141,7 @@ def stockfish_hint_problem(hint: str) -> str:
         return ""
     path = Path(os.path.expandvars(hint))
     if path.is_dir():
-        return "" if _stockfish_exes(path) else "That folder does not contain a Stockfish .exe."
+        return "" if _stockfish_exes(path) else "That folder does not contain a Stockfish program."
     if not path.exists():
         return "The chosen Stockfish file does not exist."
     if not _usable(path):
@@ -134,14 +150,67 @@ def stockfish_hint_problem(hint: str) -> str:
 
 
 STOCKFISH_GITHUB_URL = "https://github.com/official-stockfish/Stockfish"
-STOCKFISH_ZIP_NAME = "stockfish-windows-x86-64-universal.zip"
-STOCKFISH_DOWNLOAD_URL = f"{STOCKFISH_GITHUB_URL}/releases/latest/download/{STOCKFISH_ZIP_NAME}"
 
 
-def _release_digest(tag: str) -> str:
-    """GitHub's "sha256:…" digest for the zip in release ``tag`` ("" if unknown).
+@dataclass(frozen=True)
+class StockfishBuild:
+    key: str
+    label: str
+    file: str
 
-    Best effort: the zip is still checked for damage when this is unavailable.
+    @property
+    def url(self) -> str:
+        return f"{STOCKFISH_GITHUB_URL}/releases/latest/download/{self.file}"
+
+
+# The official "universal" builds; each picks the fastest code for its CPU.
+STOCKFISH_BUILDS: tuple[StockfishBuild, ...] = (
+    StockfishBuild("windows-x86-64", "Windows x86-64", "stockfish-windows-x86-64-universal.zip"),
+    StockfishBuild("windows-arm64", "Windows ARM64", "stockfish-windows-arm64-universal.zip"),
+    StockfishBuild("linux-x86-64", "Linux x86-64", "stockfish-linux-x86-64-universal.tar.gz"),
+    StockfishBuild("linux-arm64", "Linux ARM64", "stockfish-linux-arm64-universal.tar.gz"),
+    StockfishBuild("linux-riscv64", "Linux RISC-V 64", "stockfish-linux-riscv64-universal.tar.gz"),
+    StockfishBuild("macos", "macOS (Apple Silicon and Intel)", "stockfish-macos-universal.tar.gz"),
+)
+BUILDS_BY_KEY = {b.key: b for b in STOCKFISH_BUILDS}
+
+
+def _windows_native_machine() -> str:
+    """The real processor on Windows, even when this x64 app runs emulated on ARM."""
+    try:
+        import ctypes
+
+        process, native = ctypes.c_ushort(), ctypes.c_ushort()
+        kernel32 = ctypes.windll.kernel32
+        if kernel32.IsWow64Process2(kernel32.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+            return {0xAA64: "arm64", 0x8664: "amd64", 0x014C: "x86"}.get(native.value, "")
+    except Exception:
+        pass
+    return ""
+
+
+def detect_stockfish_build(system: Optional[str] = None, machine: Optional[str] = None) -> StockfishBuild:
+    """The build for this computer (``system``/``machine`` only for tests)."""
+    system = system or sys.platform
+    if machine is None:
+        machine = (_windows_native_machine() if system == "win32" else "") or platform.machine()
+    machine = machine.lower()
+    arm = machine in ("arm64", "aarch64", "armv8", "armv8l") or machine.startswith("arm64")
+    if system == "win32":
+        return BUILDS_BY_KEY["windows-arm64" if arm else "windows-x86-64"]
+    if system == "darwin":
+        return BUILDS_BY_KEY["macos"]
+    if arm:
+        return BUILDS_BY_KEY["linux-arm64"]
+    if machine.startswith("riscv64"):
+        return BUILDS_BY_KEY["linux-riscv64"]
+    return BUILDS_BY_KEY["linux-x86-64"]
+
+
+def _release_digest(tag: str, file: str) -> str:
+    """GitHub's "sha256:…" digest for ``file`` in release ``tag`` ("" if unknown).
+
+    Best effort: the archive is still checked for damage when this is unavailable.
     """
     import requests
 
@@ -152,7 +221,7 @@ def _release_digest(tag: str) -> str:
         )
         response.raise_for_status()
         for asset in response.json().get("assets", []):
-            if str(asset.get("name", "")).lower() == STOCKFISH_ZIP_NAME:
+            if str(asset.get("name", "")).lower() == file.lower():
                 return str(asset.get("digest") or "")
     except Exception as exc:
         log.info("Could not fetch the Stockfish checksum: %s", exc)
@@ -164,10 +233,11 @@ class DownloadCancelled(Exception):
 
 
 class StockfishDownloader(QObject):
-    """Downloads the official Stockfish release on a worker thread.
+    """Downloads an official Stockfish release on a worker thread.
 
-    Create it without a parent and keep a reference; signals are queued to the
-    GUI thread. ``cancel()`` stops at the next chunk.
+    ``build`` picks the file (default: the one for this computer). Create it
+    without a parent and keep a reference; signals are queued to the GUI
+    thread. ``cancel()`` stops at the next chunk.
     """
 
     progress = Signal(int, str)
@@ -178,8 +248,9 @@ class StockfishDownloader(QObject):
     # started one can never delete the QObject under the worker thread.
     _running: set["StockfishDownloader"] = set()
 
-    def __init__(self, parent: Optional[QObject] = None) -> None:
+    def __init__(self, build: Optional[StockfishBuild] = None, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
+        self.build = build or detect_stockfish_build()
         self._cancel = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -210,11 +281,12 @@ class StockfishDownloader(QObject):
         try:
             import requests
 
-            self._emit(self.progress, 2, "Looking up the latest Stockfish release on GitHub…")
+            build = self.build
+            self._emit(self.progress, 2, f"Looking up the latest Stockfish for {build.label} on GitHub…")
             headers = {"User-Agent": USER_AGENT}
             # The /latest/download/ link redirects to /download/<tag>/<file>;
             # read the tag from that redirect without downloading anything yet.
-            response = requests.get(STOCKFISH_DOWNLOAD_URL, headers=headers, allow_redirects=False, timeout=20)
+            response = requests.get(build.url, headers=headers, allow_redirects=False, timeout=20)
             location = response.headers.get("Location", "")
             if response.status_code not in (301, 302, 303, 307, 308) or "/releases/download/" not in location:
                 raise RuntimeError(f"GitHub did not return the Stockfish download (HTTP {response.status_code}).")
@@ -223,7 +295,8 @@ class StockfishDownloader(QObject):
             self._check_cancel()
 
             root = appdata_dir() / "stockfish"
-            target_dir = root / tag
+            # Windows x86-64 keeps the plain tag folder used before builds could be chosen.
+            target_dir = root / (tag if build.key == "windows-x86-64" else f"{tag}-{build.key}")
             existing = _stockfish_exes(target_dir) if target_dir.exists() else []
             existing = [p for p in existing if _usable(p)]
             if existing:
@@ -232,13 +305,13 @@ class StockfishDownloader(QObject):
                 self._emit(self.finished, str(existing[0]))
                 return
 
-            digest = _release_digest(tag)
+            digest = _release_digest(tag, build.file)
             self._check_cancel()
             root.mkdir(parents=True, exist_ok=True)
-            archive = root / f"stockfish-{tag}.zip.part"
+            archive = root / f"{target_dir.name}.download.part"
             sha = hashlib.sha256()
             self._emit(self.progress, 5, "Downloading Stockfish from GitHub…")
-            with requests.get(STOCKFISH_DOWNLOAD_URL, headers=headers, stream=True, timeout=60) as r:
+            with requests.get(build.url, headers=headers, stream=True, timeout=60) as r:
                 r.raise_for_status()
                 total = int(r.headers.get("Content-Length") or 0)
                 received = 0
@@ -263,16 +336,12 @@ class StockfishDownloader(QObject):
                 expected = digest.split(":", 1)[1].strip().lower()
                 if sha.hexdigest().lower() != expected:
                     raise RuntimeError("Checksum mismatch: the download is corrupt or was tampered with.")
-            with zipfile.ZipFile(archive) as zf:
-                bad = zf.testzip()
-                if bad is not None:
-                    raise RuntimeError(f"The archive is damaged ({bad}).")
-                self._check_cancel()
-                self._emit(self.progress, 90, "Extracting…")
-                staging = root / f".{tag}.extracting"
-                if staging.exists():
-                    shutil.rmtree(staging, ignore_errors=True)
-                zf.extractall(staging)
+            staging = root / f".{target_dir.name}.extracting"
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            self._check_cancel()
+            self._emit(self.progress, 90, "Extracting…")
+            _extract(archive, build.file, staging)
             if target_dir.exists():
                 shutil.rmtree(target_dir, ignore_errors=True)
             staging.replace(target_dir)
@@ -280,6 +349,8 @@ class StockfishDownloader(QObject):
             exe = next((p for p in _stockfish_exes(target_dir) if _usable(p)), None)
             if exe is None:
                 raise RuntimeError("The downloaded archive did not contain Stockfish.")
+            if sys.platform != "win32":
+                exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             clear_stockfish_cache()
             self._emit(self.progress, 100, "Stockfish ready")
             self._emit(self.finished, str(exe))
@@ -295,6 +366,23 @@ class StockfishDownloader(QObject):
                 except OSError:
                     pass
             StockfishDownloader._running.discard(self)
+
+
+def _extract(archive: Path, name: str, into: Path) -> None:
+    """Unpack a .zip or .tar.gz release archive, refusing unsafe paths."""
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                raise RuntimeError(f"The archive is damaged ({bad}).")
+            zf.extractall(into)  # zipfile already strips ".." and absolute paths
+        return
+    try:
+        with tarfile.open(archive, "r:*") as tf:
+            # "data" rejects absolute paths, ".." and links that leave the folder.
+            tf.extractall(into, filter="data")
+    except tarfile.TarError as exc:
+        raise RuntimeError(f"The archive is damaged ({exc}).") from exc
 
 
 def _popen_args() -> dict:

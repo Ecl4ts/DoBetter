@@ -74,13 +74,20 @@ under `brave://` or `edge://`; the browser lets an extension suggest only four):
 Limits: the whole board must be visible in the tab, and the side panel must
 stay open (it reads the board and runs Stockfish). The browser allows about two tab
 captures a second, and the arrow is hidden for a moment during each capture.
-Browser pages, extension stores and boards inside iframes can't be read. The
-extension bundles Stockfish 19 lite (WebAssembly, GPLv3) unmodified; see
-`extension/vendor/README.md`.
+Browser pages, extension stores and boards inside iframes can't be read.
+
+Engine: the extension bundles the **full Stockfish 19** (WebAssembly, with its
+big network, about 99 MB) and the small **Stockfish 19 lite** (GPLv3, both
+unmodified; see `extension/vendor/README.md`). Full is the default. On a slow
+computer, choose **Lite** in Settings → Engine; DoBetter also switches to lite
+by itself if the full engine can't start.
 
 Development: `cd extension && node --test tests/*.test.mjs` runs the tests (they compare
 the JavaScript vision code with the Python original using fixtures from
-`tools/export_js_fixtures.py`). `node extension/build.mjs` writes the zip.
+`tools/export_js_fixtures.py`). The full engine is too big for git:
+`node extension/fetch-stockfish.mjs` downloads it from npm and checks its
+SHA-256 (run it once before loading `extension/` unpacked; without it the
+extension uses lite). `node extension/build.mjs` writes the zip.
 Every desktop release (`v<version>` tags) includes it as
 `DoBetter-<version>-chrome-extension.zip`; the extension's version in
 `extension/manifest.json` must match `APP_VERSION`.
@@ -97,7 +104,7 @@ or arm64 `.deb` from the releases and installs it (arm64 builds start with
    included).
 2. Double-click `DoBetter.exe`. Python is not required on the target PC.
 3. The executable stores settings and learned pieces in
-   `%APPDATA%\ChessHelper`.
+   `%APPDATA%\DoBetter`.
 
 To rebuild:
 
@@ -188,17 +195,23 @@ combination, so configs still on it are moved to `Ctrl+Alt+R` automatically.
 - **New game** resets the tracker and starts from the standard position.
 - **Load FEN** accepts a full FEN, including castling and side to move.
 - Debug images (raw board plus recognised labels) are written to
-  `%APPDATA%\ChessHelper\debug`.
+  `%APPDATA%\DoBetter\debug`.
 
 ## Settings and files
 
 | File | Purpose |
 | --- | --- |
-| `%APPDATA%\ChessHelper\config.json` | settings, board rectangle, hotkeys |
-| `%APPDATA%\ChessHelper\templates.npz` | learned piece templates |
-| `%APPDATA%\ChessHelper\stockfish\` | downloaded Stockfish builds |
-| `%APPDATA%\ChessHelper\debug\` | board snapshots and label overlays |
-| `%APPDATA%\ChessHelper\chess_helper.log` | runtime log |
+| `%APPDATA%\DoBetter\config.json` | settings, board rectangle, hotkeys |
+| `%APPDATA%\DoBetter\templates.npz` | learned piece templates |
+| `%APPDATA%\DoBetter\stockfish\` | downloaded Stockfish builds |
+| `%APPDATA%\DoBetter\debug\` | board snapshots and label overlays |
+| `%APPDATA%\DoBetter\chess_helper.log` | runtime log |
+
+On macOS and Linux the folder is `~/.dobetter`. Versions before 26.2.2 (called
+Chess Helper) used `%APPDATA%\ChessHelper` (`~/.chesshelper`). On its first
+start, DoBetter copies that folder to the new one, checks the copy and fixes
+paths that pointed into it, then asks once whether to delete the old folder.
+If the copy fails, it keeps using the old folder and tries again next time.
 
 ## Troubleshooting
 
@@ -213,8 +226,12 @@ starting position so every piece type is learned. The recognition confidence and
 unknown-square count are shown in the sidebar.
 
 **Stockfish is not found.**
-Open **Settings → Engine → Download**. The downloader uses the official
-Stockfish GitHub release. You can also point to an existing `stockfish.exe`.
+Open **Settings → Engine**, check **Download for** and click **Download…**.
+The downloader fetches the latest official Stockfish release from GitHub,
+checks its SHA-256 and unpacks it into the settings folder. **Download for**
+picks this computer's build (Windows x86-64 or ARM64, Linux x86-64, ARM64 or
+RISC-V 64, or macOS), but any of them can be chosen. You can also point to an
+existing Stockfish program with **Browse**.
 Without Stockfish the built-in engine is used automatically.
 
 **The overlay appears in the board preview.**
@@ -262,7 +279,8 @@ extension/         browser extension (Chrome, Brave, Edge, other Chromium)
   lib/             JavaScript ports of app, vision, piece_id, board_locator,
                    position, castling, config and the Stockfish bridge
   model/           the piece classifier's weights (tools/export_piece_model_js.py)
-  vendor/stockfish Stockfish 19 lite WebAssembly (GPLv3)
+  vendor/stockfish Stockfish 19 full and lite WebAssembly (GPLv3)
+  fetch-stockfish.mjs  downloads the full engine (not kept in git)
   tests/           Node tests and Python-generated parity fixtures
 packaging/linux    .desktop entry and install.sh for Debian/Ubuntu
 ChessHelper.spec   PyInstaller recipe

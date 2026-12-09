@@ -4,12 +4,15 @@
 
 import { Board, Move } from "./chess.js";
 
-export const ENGINE_NAME = "Stockfish 19 lite";
+// The full engine has Stockfish's big network (~99 MB); lite is the small one.
+export const ENGINE_NAMES = { full: "Stockfish 19", lite: "Stockfish 19 lite" };
+export const ENGINE_NAME = ENGINE_NAMES.lite;
+const START_TIMEOUT_MS = 20000;
 const PONDER_REPLIES = 3; // opponent replies prepared, best first
 const EMIT_INTERVAL_MS = 90;
 
 /** Parse one UCI "info" line. Scores are converted to White's point of view. */
-export function parseInfo(line, whiteToMove) {
+export function parseInfo(line, whiteToMove, engineName = ENGINE_NAME) {
   const t = line.trim().split(/\s+/);
   if (t[0] !== "info") return null;
   const out = { multipv: 1, depth: 0, seldepth: 0, nodes: 0, pv: [], scoreCp: null, mate: null, bound: false };
@@ -58,7 +61,7 @@ export function parseInfo(line, whiteToMove) {
     seldepth: out.seldepth || out.depth,
     nodes: out.nodes,
     pv: out.pv,
-    engine: ENGINE_NAME,
+    engine: engineName,
     final: false,
   };
 }
@@ -77,10 +80,17 @@ const limitsKey = (cfg) => `${cfg.depth}/${cfg.movetimeMs}`;
  * ``createWorker()`` returns an object with ``postMessage(text)``,
  * ``terminate()`` and an assignable ``onmessage`` (receiving { data: line })
  * and ``onerror``: a Web Worker running stockfish.js, or a test double.
+ *
+ * Options: ``name`` (shown with the results), ``startTimeoutMs`` (the big
+ * engine needs longer to compile) and ``fallback`` ({ createWorker, name }),
+ * an engine to switch to for good if this one fails to start.
  */
 export class Engine {
-  constructor(createWorker) {
+  constructor(createWorker, { name = ENGINE_NAME, startTimeoutMs = START_TIMEOUT_MS, fallback = null } = {}) {
     this.createWorker = createWorker;
+    this.name = name;
+    this.startTimeoutMs = startTimeoutMs;
+    this.fallback = fallback;
     this.worker = null;
     this.ready = null;
     this.listeners = [];
@@ -94,6 +104,28 @@ export class Engine {
 
   _start() {
     if (this.ready) return this.ready;
+    this.ready = (async () => {
+      try {
+        this._spawn();
+        await this._handshake();
+      } catch (error) {
+        if (!this.fallback) throw error;
+        console.warn(`${this.name} could not start (${error.message}); using ${this.fallback.name}.`);
+        this._terminateWorker();
+        ({ createWorker: this.createWorker, name: this.name } = this.fallback);
+        this.fallback = null;
+        this.startTimeoutMs = START_TIMEOUT_MS;
+        this._spawn();
+        await this._handshake();
+      }
+    })();
+    this.ready.catch(() => {
+      this._kill();
+    });
+    return this.ready;
+  }
+
+  _spawn() {
     this.worker = this.createWorker();
     this.worker.onmessage = (event) => {
       const text = typeof event === "string" ? event : event.data;
@@ -106,24 +138,25 @@ export class Engine {
       const message = event && event.message ? event.message : "Stockfish could not start";
       for (const listener of [...this.listeners]) listener(`__error__ ${message}`);
     };
-    this.ready = (async () => {
-      await this._command("uci", (line) => line === "uciok");
-      this._send(`setoption name Hash value ${this.hashMb}`);
-      await this._command("isready", (line) => line === "readyok");
-    })();
-    this.ready.catch(() => {
-      this._kill();
-    });
-    return this.ready;
   }
 
-  _kill() {
+  async _handshake() {
+    await this._command("uci", (line) => line === "uciok", this.startTimeoutMs);
+    this._send(`setoption name Hash value ${this.hashMb}`);
+    await this._command("isready", (line) => line === "readyok", this.startTimeoutMs);
+  }
+
+  _terminateWorker() {
     try {
       this.worker?.terminate();
     } catch {
       // already gone
     }
     this.worker = null;
+  }
+
+  _kill() {
+    this._terminateWorker();
     this.ready = null;
     this.current = null;
   }
@@ -171,7 +204,7 @@ export class Engine {
           return;
         }
         if (line.startsWith("info ")) {
-          const info = parseInfo(line, whiteToMove);
+          const info = parseInfo(line, whiteToMove, this.name);
           if (info) {
             lines.set(info.multipv, info);
             onLines?.(lines);

@@ -14,3 +14,7 @@ tools/*.png
 
 # Chrome extension packages (node extension/build.mjs)
 extension-dist/
+
+# Full Stockfish 19 (~99 MB), downloaded by node extension/fetch-stockfish.mjs
+extension/vendor/stockfish/stockfish-19-single.js
+extension/vendor/stockfish/stockfish-19-single.wasm
