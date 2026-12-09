@@ -1,6 +1,19 @@
 # Changelog
 
-Chess Helper shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
+DoBetter shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
+
+## 26.2.2 — 2026-12-09
+
+### Chess Helper is now DoBetter
+- **New name.** Chess Helper is now called DoBetter: in the app, the downloads (`DoBetter-<version>-…`) and the Linux app menu. Your settings, learned pieces and Stockfish downloads are kept, and updates from earlier versions install as usual.
+- **New logo.** A white question mark on black, used for the app, the taskbar and tray, and the browser extension.
+
+### Browser extension
+- **Works in Chrome, Brave, Edge and other Chromium browsers.** The download is now `DoBetter-<version>-chrome-extension.zip`. Unzip it, open your browser's extensions page (`chrome://extensions`, `brave://extensions` or `edge://extensions`), turn on **Developer mode** and choose **Load unpacked**.
+- Messages in the panel talk about "your browser" instead of only Chrome.
+
+### Linux
+- **Install script.** `packaging/linux/install.sh` installs the right `.deb` (x86_64 or arm64) on Debian, Ubuntu and other apt-based systems.
 
 ## 26.2.1 — 2026-12-08
 

@@ -1,10 +1,12 @@
-# Chess Helper
+![DoBetter: live chess analysis, right on your board](assets/logo/dobetter-banner.png)
 
-A chess assistant for Windows (with macOS, Linux and ChromeOS builds) that
+# DoBetter
+
+A chess assistant for Windows (with macOS and Linux builds, and a browser
+extension for Chrome, Brave, Edge and other Chromium browsers) that
 watches a chess board on your screen, keeps track of the position, and draws
-the engine's recommended move in green on a click-through overlay. It never moves pieces or clicks for you.
-
-![Chess Helper](assets/icon.png)
+the engine's recommended move in green on a click-through overlay. It never
+moves pieces or clicks for you.
 
 ## Highlights
 
@@ -33,20 +35,21 @@ the engine's recommended move in green on a click-through overlay. It never move
 - **Quality of life** – global hotkeys, system tray, live board preview, FEN
   copy/load, turn override, debug images, and one-click recalibration.
 
-## ChromeOS (Chrome extension)
+## Browser extension (Chrome, Brave, Edge)
 
-On ChromeOS, Chess Helper runs as a Chrome extension. Linux apps on ChromeOS
-can't see or draw over Chrome windows, so the desktop build can't follow a
-game played in the browser. The extension does the same job from inside Chrome
-(and works in Chrome on Windows, macOS and Linux too).
+DoBetter also runs as a browser extension that does the same job from inside
+the browser, on any system. It is a Chrome extension, so it **works in Google
+Chrome and in Chromium-based browsers such as Brave and Microsoft Edge**.
+Firefox and Safari are not supported.
 
-1. Download `Chess-Helper-<version>-chromeos.zip` from the
+1. Download `DoBetter-<version>-chrome-extension.zip` from the
    [latest release](https://github.com/Ecl4ts/Chess-Analyzer/releases/latest)
-   and unzip it (open it in the Files app and copy the folder out). To run from
-   source instead, use the `extension/` folder of this repository.
-2. Open `chrome://extensions`, turn on **Developer mode**, click
-   **Load unpacked** and pick the folder.
-3. Open a chess game and click the Chess Helper icon. The side panel opens,
+   and unzip it somewhere it can stay. To run from source instead, use the
+   `extension/` folder of this repository.
+2. Open the extensions page (`chrome://extensions`, `brave://extensions` or
+   `edge://extensions`), turn on **Developer mode**, click **Load unpacked**
+   and pick the folder.
+3. Open a chess game and click the DoBetter icon. The side panel opens,
    finds the board (on lichess.org and chess.com straight away, elsewhere
    press **Auto-detect** or **Select board**), and the move arrow appears on
    the page.
@@ -57,21 +60,21 @@ with irreversible castling rights, Stockfish with MultiPV arrows and thinking
 on the opponent's turn, the move panel under the board, the piece-checking
 dialog, sounds, FEN tools and the settings.
 
-Shortcuts (change them at `chrome://extensions/shortcuts`; Chrome lets an
-extension suggest only four):
+Shortcuts (change them at `chrome://extensions/shortcuts`, or the same page
+under `brave://` or `edge://`; the browser lets an extension suggest only four):
 
 | Action | Default |
 | --- | --- |
-| Open Chess Helper | `Alt+Shift+C` |
+| Open DoBetter | `Alt+Shift+C` |
 | Scan now | `Alt+Shift+S` |
 | Toggle auto-follow | `Alt+Shift+A` |
 | Show/hide overlay | `Alt+Shift+H` |
 | Auto-detect, select board, stop engine, switch side, flip, copy FEN | not set |
 
 Limits: the whole board must be visible in the tab, and the side panel must
-stay open (it reads the board and runs Stockfish). Chrome allows about two tab
+stay open (it reads the board and runs Stockfish). The browser allows about two tab
 captures a second, and the arrow is hidden for a moment during each capture.
-Chrome pages, the Web Store and boards inside iframes can't be read. The
+Browser pages, extension stores and boards inside iframes can't be read. The
 extension bundles Stockfish 19 lite (WebAssembly, GPLv3) unmodified; see
 `extension/vendor/README.md`.
 
@@ -79,23 +82,20 @@ Development: `cd extension && node --test tests/*.test.mjs` runs the tests (they
 the JavaScript vision code with the Python original using fixtures from
 `tools/export_js_fixtures.py`). `node extension/build.mjs` writes the zip.
 Every desktop release (`v<version>` tags) includes it as
-`Chess-Helper-<version>-chromeos.zip`; the extension's version in
+`DoBetter-<version>-chrome-extension.zip`; the extension's version in
 `extension/manifest.json` must match `APP_VERSION`.
 
-### Desktop app in ChromeOS's Linux environment
+### Linux install script
 
-The desktop app also installs in the Linux development environment
-(Crostini). Run `bash packaging/chromeos/install.sh` in the Linux terminal. It
-picks the x86_64 or arm64 `.deb` from the releases (arm64 builds start with
-26.2.1). Inside the container it can only read boards shown
-by Linux apps, and global hotkeys are Windows-only. It has not been tested on
-Chromebook hardware. For chess in Chrome, use the extension.
+On Debian and Ubuntu, `bash packaging/linux/install.sh` downloads the x86_64
+or arm64 `.deb` from the releases and installs it (arm64 builds start with
+26.2.1). Global hotkeys are Windows-only.
 
 ## Portable executable
 
-1. Run `build.ps1` once (or use the prebuilt `dist\Chess Helper.exe` if it is
+1. Run `build.ps1` once (or use the prebuilt `dist\DoBetter.exe` if it is
    included).
-2. Double-click `Chess Helper.exe`. Python is not required on the target PC.
+2. Double-click `DoBetter.exe`. Python is not required on the target PC.
 3. The executable stores settings and learned pieces in
    `%APPDATA%\ChessHelper`.
 
@@ -105,7 +105,7 @@ To rebuild:
 .\build.ps1
 ```
 
-The single-file executable is written to `dist\Chess Helper.exe`.
+The single-file executable is written to `dist\DoBetter.exe`.
 
 ## Run from source
 
@@ -254,7 +254,7 @@ chess_helper/
   vision.py        cell features, templates, clustering
   winutil.py       DPI, WDA, monitor helpers
 main.py            entry point
-extension/         Chrome extension (ChromeOS port)
+extension/         browser extension (Chrome, Brave, Edge, other Chromium)
   manifest.json    Manifest V3: side panel, tab capture, shortcuts
   background.js    opens the side panel, forwards shortcuts
   panel/           side panel UI (the extension's main window)
@@ -264,7 +264,7 @@ extension/         Chrome extension (ChromeOS port)
   model/           the piece classifier's weights (tools/export_piece_model_js.py)
   vendor/stockfish Stockfish 19 lite WebAssembly (GPLv3)
   tests/           Node tests and Python-generated parity fixtures
-packaging/chromeos install.sh for ChromeOS's Linux environment
+packaging/linux    .desktop entry and install.sh for Debian/Ubuntu
 ChessHelper.spec   PyInstaller recipe
 build.ps1          portable build script
 ```

@@ -55,17 +55,17 @@ jobs:
           $env:APPDATA = Join-Path $env:RUNNER_TEMP "appdata"
           $env:QT_QPA_PLATFORM = "offscreen"
           New-Item -ItemType Directory -Force $env:APPDATA | Out-Null
-          $p = Start-Process -FilePath "dist\Chess Helper.exe" -PassThru
+          $p = Start-Process -FilePath "dist\DoBetter.exe" -PassThru
           Start-Sleep -Seconds 15
           $alive = -not $p.HasExited
           if ($alive) { taskkill /T /F /PID $p.Id | Out-Null }
           Get-ChildItem -Recurse "$env:APPDATA\ChessHelper" -Filter *.log -ErrorAction SilentlyContinue | Get-Content
-          if (-not $alive) { throw "Chess Helper exited early with code $($p.ExitCode)" }
+          if (-not $alive) { throw "DoBetter exited early with code $($p.ExitCode)" }
       - name: Rename
         shell: bash
         run: |
           mkdir out
-          cp "dist/Chess Helper.exe" "out/Chess-Helper-$VERSION-windows-x64.exe"
+          cp "dist/DoBetter.exe" "out/DoBetter-$VERSION-windows-x64.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -89,16 +89,16 @@ jobs:
           python -m PyInstaller --noconfirm --clean ChessHelper.spec
       - name: Smoke test (app must still be running after 15 s)
         run: |
-          QT_QPA_PLATFORM=offscreen "dist/Chess Helper.app/Contents/MacOS/Chess Helper" &
+          QT_QPA_PLATFORM=offscreen "dist/DoBetter.app/Contents/MacOS/DoBetter" &
           pid=$!
           sleep 15
           if kill -0 "$pid" 2>/dev/null; then alive=1; kill "$pid"; else alive=0; fi
           cat ~/.chesshelper/*.log 2>/dev/null || true
-          [ "$alive" = 1 ] || { echo "::error::Chess Helper exited early"; exit 1; }
+          [ "$alive" = 1 ] || { echo "::error::DoBetter exited early"; exit 1; }
       - name: Zip the app
         run: |
           mkdir out
-          ditto -c -k --keepParent "dist/Chess Helper.app" "out/Chess-Helper-$VERSION-macos-arm64.zip"
+          ditto -c -k --keepParent "dist/DoBetter.app" "out/DoBetter-$VERSION-macos-arm64.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -136,7 +136,7 @@ jobs:
           xvfb-run -a timeout 15 ./dist/chess-helper
           code=$?
           cat ~/.chesshelper/*.log 2>/dev/null
-          [ "$code" = 124 ] || { echo "::error::Chess Helper exited early with code $code"; exit 1; }
+          [ "$code" = 124 ] || { echo "::error::DoBetter exited early with code $code"; exit 1; }
       - name: Package (.tar.gz, .deb, .rpm, Arch, AppImage)
         run: |
           set -euo pipefail
@@ -145,7 +145,7 @@ jobs:
           install -m 644 packaging/linux/chess-helper.desktop root/usr/share/applications/chess-helper.desktop
           install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/chess-helper.png
 
-          tar -C dist -czf "out/Chess-Helper-$VERSION-linux-x64.tar.gz" chess-helper
+          tar -C dist -czf "out/DoBetter-$VERSION-linux-x64.tar.gz" chess-helper
 
           common=(-s dir -C root -n chess-helper -v "$VERSION" --iteration 1
                   --description "Live chess board analysis with a move overlay"
@@ -167,7 +167,7 @@ jobs:
           chmod 755 AppDir/AppRun
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool AppDir "out/Chess-Helper-$VERSION-x86_64.AppImage"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool AppDir "out/DoBetter-$VERSION-x86_64.AppImage"
           ls -l out
       - name: Test the .deb on Ubuntu
         run: |
@@ -192,8 +192,9 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  # ChromeOS: the Chrome extension, packaged as a zip to unzip and load.
-  chromeos:
+  # The browser extension (Chrome, Brave, Edge and other Chromium browsers),
+  # packaged as a zip to unzip and load.
+  chrome-extension:
     needs: version
     runs-on: ubuntu-latest
     env:
@@ -207,15 +208,14 @@ jobs:
         working-directory: extension
         run: node --test tests/*.test.mjs
       - name: Package
-        run: node extension/build.mjs out "Chess-Helper-$VERSION-chromeos.zip"
+        run: node extension/build.mjs out "DoBetter-$VERSION-chrome-extension.zip"
       - uses: actions/upload-artifact@v7
         with:
-          name: chromeos
+          name: chrome-extension
           path: out/*
           if-no-files-found: error
 
-  # ARM Linux, mainly for ARM Chromebooks running the Linux development
-  # environment (Crostini, Debian). Only the .tar.gz and the .deb.
+  # ARM Linux (arm64). Only the .tar.gz and the .deb.
   linux-arm64:
     needs: version
     runs-on: ubuntu-22.04-arm
@@ -246,7 +246,7 @@ jobs:
           xvfb-run -a timeout 15 ./dist/chess-helper
           code=$?
           cat ~/.chesshelper/*.log 2>/dev/null
-          [ "$code" = 124 ] || { echo "::error::Chess Helper exited early with code $code"; exit 1; }
+          [ "$code" = 124 ] || { echo "::error::DoBetter exited early with code $code"; exit 1; }
       - name: Package (.tar.gz, .deb)
         run: |
           set -euo pipefail
@@ -254,7 +254,7 @@ jobs:
           install -m 755 dist/chess-helper root/usr/bin/chess-helper
           install -m 644 packaging/linux/chess-helper.desktop root/usr/share/applications/chess-helper.desktop
           install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/chess-helper.png
-          tar -C dist -czf "out/Chess-Helper-$VERSION-linux-arm64.tar.gz" chess-helper
+          tar -C dist -czf "out/DoBetter-$VERSION-linux-arm64.tar.gz" chess-helper
           fpm -s dir -C root -n chess-helper -v "$VERSION" --iteration 1 \
             --description "Live chess board analysis with a move overlay" \
             --url "https://github.com/${GITHUB_REPOSITORY}" --license "MIT-NonCommercial" \
@@ -275,7 +275,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, windows, macos, linux, linux-arm64, chromeos]
+    needs: [version, windows, macos, linux, linux-arm64, chrome-extension]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -312,7 +312,7 @@ jobs:
           EOF
       - uses: softprops/action-gh-release@v3
         with:
-          name: Chess Helper ${{ needs.version.outputs.version }}
+          name: DoBetter ${{ needs.version.outputs.version }}
           body_path: release-notes.md
           files: release/*
           fail_on_unmatched_files: true

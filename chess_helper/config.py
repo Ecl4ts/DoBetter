@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
-APP_NAME = "Chess Helper"
+APP_NAME = "DoBetter"
 APP_ID = "ChessHelper"
-APP_VERSION = "26.2.1"
+APP_VERSION = "26.2.2"
 
 DEFAULT_HOTKEYS = {
     "select_board": "Ctrl+Alt+B",

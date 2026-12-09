@@ -1,5 +1,5 @@
 // Package the extension: node build.mjs [output-dir] [file-name.zip]
-// Writes Chess-Helper-Extension-<version>.zip (load it unpacked after
+// Writes DoBetter-Extension-<version>.zip (load it unpacked after
 // unzipping, or upload it to the Chrome Web Store). No dependencies.
 
 import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from "node:fs";
@@ -84,6 +84,6 @@ files.push(["LICENSE", path.join(ROOT, "..", "LICENSE")]);
 for (const required of ["manifest.json", "background.js", "panel/panel.html", "content/overlay.js", "model/piece_model.bin", "vendor/stockfish/stockfish-19-lite-single.wasm"]) {
   if (!files.some(([name]) => name === required)) throw new Error(`Missing ${required}`);
 }
-const target = path.join(outDir, process.argv[3] || `Chess-Helper-Extension-${manifest.version}.zip`);
+const target = path.join(outDir, process.argv[3] || `DoBetter-Extension-${manifest.version}.zip`);
 writeFileSync(target, zip(files));
 console.log(`${target} (${files.length} files)`);

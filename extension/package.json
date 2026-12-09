@@ -2,7 +2,7 @@
   "name": "chess-helper-extension",
   "private": true,
   "type": "module",
-  "description": "Development helpers for the Chess Helper Chrome extension. Chrome ignores this file; it is left out of the packaged zip.",
+  "description": "Development helpers for the DoBetter Chrome extension. Chrome ignores this file; it is left out of the packaged zip.",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "build": "node build.mjs"

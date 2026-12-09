@@ -25,7 +25,7 @@ RELEASES_URL = f"{REPO_URL}/releases"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 CHANGELOG_URL = f"https://raw.githubusercontent.com/{REPO}/main/ChangeLog.md"
 CHANGELOG_PAGE = f"{REPO_URL}/blob/main/ChangeLog.md"
-USER_AGENT = f"ChessHelper/{APP_VERSION}"
+USER_AGENT = f"DoBetter/{APP_VERSION}"
 WINDOWS_ASSET_SUFFIX = "-windows-x64.exe"
 CHECKSUMS_NAME = "SHA256SUMS.txt"
 _MIN_EXE_SIZE = 5_000_000  # the real exe is ~60 MB; anything tiny is an error page
@@ -260,7 +260,7 @@ def download_update(
             raise RuntimeError("The download was incomplete. Please try again.")
         progress(97, "Verifying…")
         if received < _MIN_EXE_SIZE:
-            raise RuntimeError("The downloaded file is too small to be Chess Helper.")
+            raise RuntimeError("The downloaded file is too small to be DoBetter.")
         if sha.hexdigest().lower() != expected:
             raise RuntimeError("The download is damaged (checksum mismatch). Nothing was changed.")
         with open(part, "rb") as fh:

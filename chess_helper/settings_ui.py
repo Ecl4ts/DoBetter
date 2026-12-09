@@ -729,7 +729,7 @@ class SettingsDialog(QDialog):
         self.close_tray = QCheckBox("Close to the system tray instead of quitting")
         self.close_tray.setChecked(self.cfg.ui.close_to_tray)
         layout.addWidget(self.close_tray)
-        self.check_updates = QCheckBox("Check for updates when Chess Helper starts")
+        self.check_updates = QCheckBox("Check for updates when DoBetter starts")
         self.check_updates.setChecked(self.cfg.ui.check_updates)
         self.check_updates.setToolTip(
             "Looks for a newer release on GitHub a few seconds after start-up and asks before "
@@ -903,12 +903,12 @@ class SettingsDialog(QDialog):
         box.setWindowTitle("Download Stockfish?")
         box.setTextFormat(Qt.TextFormat.RichText)
         box.setText(
-            "Chess Helper will download the official Stockfish engine from GitHub:<br><br>"
+            "DoBetter will download the official Stockfish engine from GitHub:<br><br>"
             f'<a href="{STOCKFISH_GITHUB_URL}">{STOCKFISH_GITHUB_URL}</a>'
         )
         box.setInformativeText(
             f"File: {STOCKFISH_ZIP_NAME} (latest release, about 80 MB).\n"
-            "It is saved in Chess Helper's settings folder and used instead of the built-in engine.\n\n"
+            "It is saved in DoBetter's settings folder and used instead of the built-in engine.\n\n"
             "Do you want to download it?"
         )
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -1036,7 +1036,7 @@ class SettingsDialog(QDialog):
         answer = QMessageBox.question(
             self,
             "Clear learned pieces",
-            "Forget every learned piece appearance? Chess Helper will fall back to automatic "
+            "Forget every learned piece appearance? DoBetter will fall back to automatic "
             "detection and re-learn your board on the next scan.\n\nThis happens when you save.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

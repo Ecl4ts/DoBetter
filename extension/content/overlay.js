@@ -1,4 +1,4 @@
-// Chess Helper in-page script: finds board elements, keeps the watched board's
+// DoBetter in-page script: finds board elements, keeps the watched board's
 // position, draws the move overlay and tells the side panel when the board
 // changes. Injected on demand by the side panel (chrome.scripting).
 // The drawing follows chess_helper/overlay.py.

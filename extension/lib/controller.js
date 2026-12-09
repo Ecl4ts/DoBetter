@@ -232,7 +232,7 @@ export class Controller extends EventTarget {
       try {
         await this._scanOnce(reason);
       } catch (error) {
-        console.error("Chess Helper scan failed", error);
+        console.error("DoBetter scan failed", error);
         this._setStatus("Read error", "warn", "Could not read the board. Auto-detect again or use Fix pieces.");
         this._touch();
       } finally {
@@ -762,7 +762,7 @@ export class Controller extends EventTarget {
   /** Find the board among the page's square elements and start watching it. */
   async autoDetect() {
     if (!this.pageAvailable) {
-      this._setStatus("Unavailable", "warn", "Chess Helper can't read this page. Open a chess site in this tab.");
+      this._setStatus("Unavailable", "warn", "DoBetter can't read this page. Open a chess site in this tab.");
       this._touch();
       return false;
     }

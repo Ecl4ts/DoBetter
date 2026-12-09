@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller recipe for Chess Helper.
+"""PyInstaller recipe for DoBetter.
 
-Windows: one portable "Chess Helper.exe".
+Windows: one portable "DoBetter.exe".
 Linux:   one "chess-helper" binary (packaged further by the release workflow).
-macOS:   "Chess Helper.app".
+macOS:   "DoBetter.app".
 """
 
 import fnmatch
@@ -29,13 +29,13 @@ def _windows_version_file() -> str:
                     OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable("040904B0", [
-      StringStruct("CompanyName", "Chess Helper"),
+      StringStruct("CompanyName", "DoBetter"),
       StringStruct("FileDescription", "Live chess board analysis with a green move overlay"),
       StringStruct("FileVersion", "{dotted}"),
-      StringStruct("InternalName", "ChessHelper"),
+      StringStruct("InternalName", "DoBetter"),
       StringStruct("LegalCopyright", "Copyright (c) 2026 Ecl4ts. MIT License (Non-Commercial)"),
-      StringStruct("OriginalFilename", "Chess Helper.exe"),
-      StringStruct("ProductName", "Chess Helper"),
+      StringStruct("OriginalFilename", "DoBetter.exe"),
+      StringStruct("ProductName", "DoBetter"),
       StringStruct("ProductVersion", "{dotted}"),
     ])]),
     VarFileInfo([VarStruct("Translation", [1033, 1200])]),
@@ -174,11 +174,11 @@ common = dict(
 
 if sys.platform == "darwin":
     # A windowed onefile build is deprecated on macOS; build a normal .app.
-    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Chess Helper", **common)
-    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Chess Helper")
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="DoBetter", **common)
+    coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="DoBetter")
     app = BUNDLE(
         coll,
-        name="Chess Helper.app",
+        name="DoBetter.app",
         icon=str(ROOT / "assets" / "icon.png"),
         bundle_identifier="io.github.ecl4ts.chesshelper",
         version=APP_VERSION,
@@ -195,7 +195,7 @@ else:
         a.binaries,
         a.datas,
         [],
-        name="Chess Helper" if windows else "chess-helper",
+        name="DoBetter" if windows else "chess-helper",
         runtime_tmpdir=None,
         icon=str(ROOT / "assets" / "icon.ico") if windows else None,
         version=_windows_version_file() if windows else None,

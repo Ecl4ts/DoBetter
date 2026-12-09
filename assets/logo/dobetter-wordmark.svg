@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 830 256" width="830" height="256">
+  <title>DoBetter</title>
+  <rect x="0" y="0" width="830" height="256" rx="56" fill="#000000"/>
+  <path d="M90 100 C90 72 108 54 130 54 C154 54 170 70 170 92 C170 112 158 122 146 130 C136 137 130 144 130 160"
+        fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="130" cy="200" r="17" fill="#FFFFFF"/>
+  <text x="236" y="166" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="118" font-weight="700" letter-spacing="-2" fill="#FFFFFF">DoBetter</text>
+</svg>

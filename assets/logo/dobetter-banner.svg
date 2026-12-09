@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400">
+  <title>DoBetter: live chess analysis</title>
+  <defs>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#fff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="1"/>
+    </linearGradient>
+    <mask id="boardMask" maskUnits="userSpaceOnUse" x="900" y="0" width="380" height="400">
+      <rect x="900" y="0" width="380" height="400" fill="url(#fade)"/>
+    </mask>
+  </defs>
+
+  <rect width="1280" height="400" fill="#000"/>
+
+  <!-- Faint board with a suggested move -->
+  <g mask="url(#boardMask)">
+    <g fill="#1C1C1C">
+      <rect x="956" y="-8" width="56" height="56"/>
+      <rect x="1068" y="-8" width="56" height="56"/>
+      <rect x="1180" y="-8" width="56" height="56"/>
+      <rect x="1292" y="-8" width="56" height="56"/>
+      <rect x="900" y="48" width="56" height="56"/>
+      <rect x="1012" y="48" width="56" height="56"/>
+      <rect x="1124" y="48" width="56" height="56"/>
+      <rect x="1236" y="48" width="56" height="56"/>
+      <rect x="1348" y="48" width="56" height="56"/>
+      <rect x="956" y="104" width="56" height="56"/>
+      <rect x="1068" y="104" width="56" height="56"/>
+      <rect x="1180" y="104" width="56" height="56"/>
+      <rect x="1292" y="104" width="56" height="56"/>
+      <rect x="900" y="160" width="56" height="56"/>
+      <rect x="1012" y="160" width="56" height="56"/>
+      <rect x="1124" y="160" width="56" height="56"/>
+      <rect x="1236" y="160" width="56" height="56"/>
+      <rect x="1348" y="160" width="56" height="56"/>
+      <rect x="956" y="216" width="56" height="56"/>
+      <rect x="1068" y="216" width="56" height="56"/>
+      <rect x="1180" y="216" width="56" height="56"/>
+      <rect x="1292" y="216" width="56" height="56"/>
+      <rect x="900" y="272" width="56" height="56"/>
+      <rect x="1012" y="272" width="56" height="56"/>
+      <rect x="1124" y="272" width="56" height="56"/>
+      <rect x="1236" y="272" width="56" height="56"/>
+      <rect x="1348" y="272" width="56" height="56"/>
+      <rect x="956" y="328" width="56" height="56"/>
+      <rect x="1068" y="328" width="56" height="56"/>
+      <rect x="1180" y="328" width="56" height="56"/>
+      <rect x="1292" y="328" width="56" height="56"/>
+      <rect x="900" y="384" width="56" height="56"/>
+      <rect x="1012" y="384" width="56" height="56"/>
+      <rect x="1124" y="384" width="56" height="56"/>
+      <rect x="1236" y="384" width="56" height="56"/>
+      <rect x="1348" y="384" width="56" height="56"/>
+    </g>
+    <g stroke="#FFFFFF" stroke-opacity="0.55" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M984 300 L1140 144" stroke-width="12"/>
+    </g>
+    <path d="M1166 118 L1155 158 L1126 129 Z" fill="#FFFFFF" fill-opacity="0.55"/>
+    <rect x="956" y="272" width="56" height="56" fill="#FFFFFF" fill-opacity="0.08"/>
+    <rect x="1124" y="104" width="56" height="56" fill="#FFFFFF" fill-opacity="0.08"/>
+  </g>
+
+  <!-- Logo -->
+  <g transform="translate(64 72)">
+    <rect x="0" y="0" width="256" height="256" rx="58" fill="#000" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2"/>
+    <path d="M82 92 C82 64 100 46 122 46 C146 46 162 62 162 84 C162 104 150 114 138 122 C128 129 122 136 122 152"
+          fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="122" cy="192" r="17" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Name and tagline -->
+  <text x="372" y="208" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="112" font-weight="700" letter-spacing="-2" fill="#FFFFFF">DoBetter</text>
+  <text x="376" y="262" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="30" font-weight="400" fill="#A8A8A8">Live chess analysis, right on your board.</text>
+  <text x="377" y="310" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="19" font-weight="600" letter-spacing="3" fill="#6E6E6E">WINDOWS · MACOS · LINUX · EXTENSIONS</text>
+</svg>

@@ -1,7 +1,7 @@
-// Settings with defaults and clamping, stored in chrome.storage.local.
+// Settings with defaults and clamping, stored in the extension's local storage.
 // Mirrors chess_helper/config.py (minus the desktop-only parts).
 
-export const APP_NAME = "Chess Helper";
+export const APP_NAME = "DoBetter";
 export const MAX_CANDIDATES = 10;
 
 export const THINK_TIME_STEPS_MS = [
@@ -48,10 +48,10 @@ export function soundLabel(key) {
   return m ? `${FAMILIES[m[1]] || m[1]} ${Number(m[2])}` : key;
 }
 
-// Keyboard shortcuts are chrome.commands; Chrome lets an extension suggest
-// at most four keys, the rest are assigned at chrome://extensions/shortcuts.
+// Keyboard shortcuts are extension commands; Chrome lets an extension suggest
+// at most four keys, the rest are assigned in the browser's shortcut settings.
 export const COMMAND_LABELS = {
-  _execute_action: "Open Chess Helper",
+  _execute_action: "Open DoBetter",
   scan_now: "Scan now",
   toggle_auto: "Toggle auto-follow",
   toggle_overlay: "Show/hide overlay",
@@ -190,7 +190,7 @@ export function sanitize(data) {
   return cfg;
 }
 
-/** Storage backed by chrome.storage.local (or any { get, set } with the same API). */
+/** Storage backed by the extension's storage.local (or any { get, set } with the same API). */
 export class Store {
   constructor(area) {
     this.area = area;

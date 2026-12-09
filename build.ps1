@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
-Write-Host "Chess Helper - portable build" -ForegroundColor Green
+Write-Host "DoBetter - portable build" -ForegroundColor Green
 Write-Host "Installing runtime requirements..."
 python -m pip install --disable-pip-version-check -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Could not install requirements." }
@@ -10,7 +10,7 @@ Write-Host "Running PyInstaller..."
 python -m PyInstaller --noconfirm --clean ChessHelper.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
-$exe = Join-Path $PSScriptRoot "dist\Chess Helper.exe"
+$exe = Join-Path $PSScriptRoot "dist\DoBetter.exe"
 if (-not (Test-Path -LiteralPath $exe)) {
     throw "Build finished but $exe was not created."
 }

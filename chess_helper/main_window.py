@@ -483,7 +483,7 @@ class MainWindow(QMainWindow):
             return
         tray = QSystemTrayIcon(icon, self)
         menu = QMenu()
-        show_action = QAction("Show Chess Helper", menu)
+        show_action = QAction("Show DoBetter", menu)
         show_action.triggered.connect(self.show_window)
         menu.addAction(show_action)
         scan_action = QAction("Scan now", menu)

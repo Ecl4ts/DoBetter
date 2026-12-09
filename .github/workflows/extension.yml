@@ -1,8 +1,8 @@
 name: Chrome extension tests
 
-# Tests the Chrome extension (the ChromeOS build) whenever it changes. The
-# packaged extension ships in every desktop release as
-# Chess-Helper-<version>-chromeos.zip (see release.yml).
+# Tests the browser extension (Chrome, Brave, Edge and other Chromium
+# browsers) whenever it changes. The packaged extension ships in every desktop
+# release as DoBetter-<version>-chrome-extension.zip (see release.yml).
 on:
   push:
     branches: [main]

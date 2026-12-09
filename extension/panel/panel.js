@@ -1,5 +1,5 @@
-// Side panel: the extension's main window. Connects the controller to Chrome
-// (tabs, capture, storage, shortcuts) and draws the dashboard.
+// Side panel: the extension's main window. Connects the controller to the
+// browser (tabs, capture, storage, shortcuts) and draws the dashboard.
 
 import { Controller, formatEval } from "../lib/controller.js";
 import { Store, COMMAND_LABELS, SOUND_EVENTS, BUNDLED_SOUNDS, soundLabel, THINK_TIME_STEPS_MS, formatThinkTime, thinkTimeIndex } from "../lib/config.js";
@@ -16,10 +16,10 @@ const STOCKFISH = "vendor/stockfish/stockfish-19-lite-single.js";
 // Sites where the panel looks for a board on its own; others need a click.
 const CHESS_HOSTS = ["lichess.org", "chess.com", "chess24.com", "chesstempo.com", "chessbase.com", "worldchess.com", "playstrategy.org", "chessable.com"];
 const WHATS_NEW = [
-  "Chess Helper now runs on ChromeOS as a Chrome extension. It reads the board in your tab, follows the game and draws Stockfish's move on the page.",
-  "Stockfish 19 (lite, WebAssembly) runs inside Chrome. Nothing to download.",
-  "Thinks ahead on the opponent's turn, like the desktop app.",
-  "Keyboard shortcuts work inside Chrome: Alt+Shift+S scans, Alt+Shift+A toggles auto-follow, Alt+Shift+H shows or hides the overlay. Change them at chrome://extensions/shortcuts.",
+  "Chess Helper is now DoBetter, with a new logo. Your settings and learned pieces are kept.",
+  "Works in Chrome, Brave, Edge and other Chromium browsers. It reads the board in your tab, follows the game and draws Stockfish's move on the page.",
+  "Stockfish 19 (lite, WebAssembly) runs inside your browser and thinks ahead on the opponent's turn. Nothing to download.",
+  "Keyboard shortcuts work inside the browser: Alt+Shift+S scans, Alt+Shift+A toggles auto-follow, Alt+Shift+H shows or hides the overlay. Change them with Change shortcuts under Keyboard shortcuts.",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -34,7 +34,7 @@ let commands = [];
 const capture = new TabCapture();
 const sounds = new Sounds(urlFor);
 
-// ------------------------------------------------------------------ Chrome glue
+// ------------------------------------------------------------------ browser glue
 async function sendToTab(msg) {
   if (tabId === null) throw new Error("No tab");
   return chrome.tabs.sendMessage(tabId, { ...msg, target: "chess-helper-page" });
@@ -91,7 +91,7 @@ async function bindActiveTab({ autoDetect = true } = {}) {
   if (!status) {
     if (changed) controller._resetGameState();
     controller.pageChanged({ available: false });
-    controller._setStatus("Unavailable", "", "Chess Helper can't read this page (Chrome pages and the Web Store are off limits). Open a chess site in this tab.");
+    controller._setStatus("Unavailable", "", "DoBetter can't read this page (browser pages and extension stores are off limits). Open a chess site in this tab.");
     controller._touch();
     return;
   }
@@ -133,7 +133,7 @@ async function copyFen() {
     controller._setStatus("Copied", "ok", "FEN copied to the clipboard.");
   } catch {
     $("fen").select();
-    controller._setStatus("Copy failed", "warn", "Chrome blocked the clipboard. The FEN is selected in the panel: press Ctrl+C.");
+    controller._setStatus("Copy failed", "warn", "The browser blocked the clipboard. The FEN is selected in the panel: press Ctrl+C.");
   }
   controller._touch();
 }
@@ -730,7 +730,7 @@ async function main() {
     if (change.status === "loading" && change.url) controller.pageChanged({ available: false });
     if (change.status === "complete") bindActiveTab();
   });
-  // Shortcut changes made at chrome://extensions/shortcuts show up on focus.
+  // Shortcut changes made in the browser's shortcut settings show up on focus.
   window.addEventListener("focus", async () => {
     commands = await chrome.commands.getAll();
     renderShortcuts();
@@ -759,5 +759,5 @@ async function main() {
 main().catch((error) => {
   console.error(error);
   $("status").textContent = "Error";
-  $("footer").textContent = `Chess Helper could not start: ${error.message || error}`;
+  $("footer").textContent = `DoBetter could not start: ${error.message || error}`;
 });

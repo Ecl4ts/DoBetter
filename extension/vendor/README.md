@@ -7,8 +7,8 @@ Stockfish 19, "lite, single-threaded" WebAssembly build by Stockfish.js
 (`bin/stockfish-19-lite-single.js` and `.wasm`).
 
 - Engine license: **GNU GPL v3**, see `stockfish/Copying.txt`. Stockfish runs as
-  a separate program in a Web Worker and talks to Chess Helper only through the
-  UCI text protocol. It is distributed alongside Chess Helper, not linked into it.
+  a separate program in a Web Worker and talks to DoBetter only through the
+  UCI text protocol. It is distributed alongside DoBetter, not linked into it.
 - Source code: https://github.com/official-stockfish/Stockfish and
   https://github.com/nmrugg/stockfish.js (tag `v19.0.1`).
 

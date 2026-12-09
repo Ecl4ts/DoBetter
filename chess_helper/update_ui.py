@@ -74,7 +74,7 @@ class _Job(QObject):
             log.warning("Update failed: %s", exc)
             self._emit(
                 self.failed,
-                "Chess Helper is not allowed to write to its own folder. Download the new "
+                "DoBetter is not allowed to write to its own folder. Download the new "
                 "version from the release page instead.",
             )
         except Exception as exc:
@@ -154,7 +154,7 @@ class UpdateDialog(QDialog):
         if self.can_install:
             hint = (
                 f"You have {APP_VERSION}. Update now downloads the new version, checks it and "
-                "restarts Chess Helper. Your settings and learned pieces are kept."
+                "restarts DoBetter. Your settings and learned pieces are kept."
             )
         else:
             hint = f"You have {APP_VERSION}. Download the new version from the release page."
@@ -229,7 +229,7 @@ class UpdateDialog(QDialog):
     def _on_installed(self, exe: Path) -> None:
         self._job = None
         self.installed = exe
-        self.status.setText("Installed. Restarting Chess Helper…")
+        self.status.setText("Installed. Restarting DoBetter…")
         self.accept()
 
     def _on_failed(self, message: str) -> None:
@@ -294,7 +294,7 @@ class UpdateManager(QObject):
     ) -> None:
         notes = updater.notes_between(text, previous if updater.is_newer(APP_VERSION, previous) else "")
         if notes and not self.controller.quitting:
-            heading = "Welcome to Chess Helper" if first_install else f"Updated to {APP_VERSION}"
+            heading = "Welcome to DoBetter" if first_install else f"Updated to {APP_VERSION}"
             self._show_modal(ChangelogDialog(self.window, notes, heading))
         if after is not None and not self.controller.quitting:
             QTimer.singleShot(250, after)

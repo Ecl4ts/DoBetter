@@ -21,7 +21,7 @@ from .config import APP_VERSION, EngineConfig, appdata_dir, resource_path
 
 log = logging.getLogger(__name__)
 
-USER_AGENT = f"ChessHelper/{APP_VERSION}"
+USER_AGENT = f"DoBetter/{APP_VERSION}"
 _MIN_EXE_SIZE = 100_000
 
 

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Chess Helper
+Name=DoBetter
 Comment=Live chess board analysis with a move overlay
 Exec=chess-helper
 Icon=chess-helper

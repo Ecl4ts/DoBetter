@@ -282,7 +282,7 @@ class Controller(QObject):
         self.hotkey_warning = self._hotkey_failure_text()
         self._refresh_keybinds()
         if self.window is not None and self.hotkey_warning:
-            self.window.notify("Chess Helper", self.hotkey_warning)
+            self.window.notify("DoBetter", self.hotkey_warning)
         self._touch()
 
     def _hotkey(self, action: str) -> None:
@@ -1618,7 +1618,7 @@ class Controller(QObject):
             f"Debug images saved to {folder}",
         )
         if self.window is not None:
-            self.window.notify("Chess Helper", f"Debug images saved to {folder}")
+            self.window.notify("DoBetter", f"Debug images saved to {folder}")
         self._touch()
 
     def open_settings(self) -> None:
@@ -1668,7 +1668,7 @@ class Controller(QObject):
         if not self.stockfish_path and self.cfg.engine.kind in ("auto", "stockfish"):
             if self.window is not None:
                 self.window.notify(
-                    "Chess Helper",
+                    "DoBetter",
                     "Stockfish was not found. The built-in engine will be used.",
                 )
 

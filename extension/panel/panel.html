@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Chess Helper</title>
+    <title>DoBetter</title>
     <link rel="stylesheet" href="panel.css" />
     <script type="module" src="panel.js"></script>
   </head>
   <body>
     <header>
       <img src="../icons/icon32.png" alt="" width="24" height="24" />
-      <h1>Chess Helper</h1>
+      <h1>DoBetter</h1>
       <span id="status" class="chip">Starting</span>
       <button id="open-settings" class="icon" title="Settings">⚙</button>
     </header>
@@ -76,7 +76,7 @@
         <h2>Engine</h2>
         <label class="slider"><span>Depth</span><input type="range" id="depth" min="1" max="30" /><output id="depth-out"></output></label>
         <label class="slider"><span>Think time</span><input type="range" id="movetime" min="0" max="17" /><output id="movetime-out"></output></label>
-        <p class="muted small">Stockfish 19 lite (WebAssembly) runs inside Chrome. It stops at whichever limit comes first.</p>
+        <p class="muted small">Stockfish 19 lite (WebAssembly) runs inside your browser. It stops at whichever limit comes first.</p>
       </section>
 
       <section class="card">
@@ -127,7 +127,7 @@
     </dialog>
 
     <dialog id="whats-new">
-      <h2>What's new in Chess Helper <span id="whats-new-version"></span></h2>
+      <h2>What's new in DoBetter <span id="whats-new-version"></span></h2>
       <div id="whats-new-body" class="small"></div>
       <div class="buttons one"><button id="whats-new-close" class="primary">Got it</button></div>
     </dialog>

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Install the Chess Helper desktop app in ChromeOS's Linux development
-# environment (Crostini, Debian).
+# Install the DoBetter desktop app on Debian, Ubuntu and other apt-based
+# Linux systems (x86_64 or arm64).
 #
 #   bash install.sh            # newest release
 #   bash install.sh 26.2.0     # a specific version
 #
-# The Linux app only sees windows inside the Linux container. For chess in
-# the Chrome browser, use the Chess Helper Chrome extension instead.
+# For a browser-only setup, the DoBetter extension works in Chrome, Brave,
+# Edge and other Chromium browsers.
 set -euo pipefail
 
 REPO="Ecl4ts/Chess-Analyzer"
@@ -29,7 +29,7 @@ for tool in curl python3; do
   fi
 done
 
-echo "Looking up the ${WANT:-newest} Chess Helper release for $ARCH…"
+echo "Looking up the ${WANT:-newest} DoBetter release for $ARCH…"
 URL="$(
   curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$REPO/releases?per_page=30" |
     WANT="$WANT" ARCH="$ARCH" python3 -c '
@@ -63,12 +63,9 @@ sudo apt-get install -y "$TMP/chess-helper.deb"
 
 cat <<'EOF'
 
-Chess Helper is installed. Start it from the ChromeOS launcher (Linux apps)
-or run: chess-helper
+DoBetter is installed. Start it from your app menu or run: chess-helper
 
-Limits inside the Linux container:
-  * It can only read boards shown by Linux apps (for example a browser you
-    installed in Linux), not boards in the ChromeOS Chrome browser.
-  * Global hotkeys are Windows-only; use the overlay buttons and the window.
-For chess sites in Chrome, install the Chess Helper Chrome extension instead.
+Global hotkeys are Windows-only; use the overlay buttons and the window.
+The DoBetter browser extension also works in Chrome, Brave, Edge and other
+Chromium browsers.
 EOF
