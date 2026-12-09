@@ -85,5 +85,5 @@
   <text x="640" y="372" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="48" font-weight="600" fill="#FFFFFF">Live chess analysis, right on your board</text>
   <text x="640" y="436" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="29" font-weight="400" fill="#A8A8A8">Reads the board on your screen and draws Stockfish’s best move.</text>
   <text x="640" y="478" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="29" font-weight="400" fill="#A8A8A8">It never moves pieces or clicks for you.</text>
-  <text x="640" y="536" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="20" font-weight="600" letter-spacing="3" fill="#6E6E6E">WINDOWS · MACOS · LINUX · CHROME, BRAVE &amp; EDGE</text>
+  <text x="640" y="536" text-anchor="middle" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="20" font-weight="600" letter-spacing="3" fill="#6E6E6E">WINDOWS · MACOS · LINUX · BROWSER EXTENSION</text>
 </svg>

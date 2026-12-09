@@ -54,7 +54,7 @@
       <rect x="1348" y="384" width="56" height="56"/>
     </g>
     <g stroke="#FFFFFF" stroke-opacity="0.55" fill="none" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M984 300 L1140 144" stroke-width="12"/>
+      <path d="M1024 260 L1140 144" stroke-width="12"/>
     </g>
     <path d="M1166 118 L1155 158 L1126 129 Z" fill="#FFFFFF" fill-opacity="0.55"/>
     <rect x="956" y="272" width="56" height="56" fill="#FFFFFF" fill-opacity="0.08"/>
@@ -72,5 +72,5 @@
   <!-- Name and tagline -->
   <text x="372" y="208" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="112" font-weight="700" letter-spacing="-2" fill="#FFFFFF">DoBetter</text>
   <text x="376" y="262" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="30" font-weight="400" fill="#A8A8A8">Live chess analysis, right on your board.</text>
-  <text x="377" y="310" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="19" font-weight="600" letter-spacing="3" fill="#6E6E6E">WINDOWS · MACOS · LINUX · EXTENSIONS</text>
+  <text x="377" y="310" font-family="Inter, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif" font-size="19" font-weight="600" letter-spacing="3" fill="#6E6E6E">WINDOWS · MACOS · LINUX · BROWSER EXTENSION</text>
 </svg>
