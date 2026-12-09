@@ -43,7 +43,7 @@ Chrome and in Chromium-based browsers such as Brave and Microsoft Edge**.
 Firefox and Safari are not supported.
 
 1. Download `DoBetter-<version>-chrome-extension.zip` from the
-   [latest release](https://github.com/Ecl4ts/Chess-Analyzer/releases/latest)
+   [latest release](https://github.com/Ecl4ts/DoBetter/releases/latest)
    and unzip it somewhere it can stay. To run from source instead, use the
    `extension/` folder of this repository.
 2. Open the extensions page (`chrome://extensions`, `brave://extensions` or

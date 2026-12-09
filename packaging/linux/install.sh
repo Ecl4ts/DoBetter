@@ -9,7 +9,7 @@
 # Edge and other Chromium browsers.
 set -euo pipefail
 
-REPO="Ecl4ts/Chess-Analyzer"
+REPO="Ecl4ts/DoBetter"
 WANT="${1:-}"
 
 case "$(uname -m)" in

@@ -19,7 +19,7 @@ from .config import APP_VERSION, resource_path
 
 log = logging.getLogger(__name__)
 
-REPO = "Ecl4ts/Chess-Analyzer"
+REPO = "Ecl4ts/DoBetter"
 REPO_URL = f"https://github.com/{REPO}"
 RELEASES_URL = f"{REPO_URL}/releases"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
