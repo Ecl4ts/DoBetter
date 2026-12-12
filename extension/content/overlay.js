@@ -47,7 +47,10 @@
       .hud { position: absolute; display: none; background: rgba(43,41,38,0.94); border: 1px solid rgba(74,71,66,0.82);
              border-radius: 6px; color: #bababa; pointer-events: none; overflow: hidden; }
       .hud .bar { position: absolute; left: 8px; top: 8px; bottom: 8px; width: 3px; border-radius: 1.5px; }
-      .hud .label { position: absolute; left: 18px; top: 4px; font-size: 10px; font-weight: 700; color: #8c8a86; letter-spacing: .02em; }
+      .hud .label { position: absolute; left: 18px; right: 10px; top: 4px; height: 13px; display: flex; gap: 12px; align-items: baseline;
+                    white-space: nowrap; overflow: hidden; font-size: 10px; font-weight: 700; color: #8c8a86; letter-spacing: .02em; }
+      .hud .label .note { font-weight: 400; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+      .hud.hint .move { font-size: 14px; font-weight: 600; min-width: 0; flex: 0 1 auto; }
       .hud .row { position: absolute; left: 18px; right: 10px; top: 15px; height: 20px; display: flex; align-items: center; gap: 14px; white-space: nowrap; }
       .hud .move { font-size: 18px; font-weight: 700; color: #fff; min-width: 46px; overflow: hidden; text-overflow: ellipsis; }
       .hud.muted .move { font-size: 15px; font-weight: 400; color: #bababa; min-width: 0; }
@@ -81,11 +84,13 @@
       </defs>
       <g class="board"></g>
     </svg>
-    <div class="hud"><div class="bar"></div><div class="label"></div>
+    <div class="hud"><div class="bar"></div><div class="label"><span class="lab"></span><span class="note"></span></div>
       <div class="row"><span class="move"></span><span class="eval"></span><span class="meta"></span>
         <span class="buttons">
           <button data-action="auto_detect" title="Auto-detect board">⟳</button>
           <button data-action="toggle_turn" title="Switch side to move">⇄</button>
+          <button data-action="hint_mode" title="Hint mode (off / piece / tactic)">?</button>
+          <button data-action="review_game" title="Review game">≡</button>
           <button data-action="keybinds" title="Keyboard shortcuts">⌨</button>
         </span></div>
       <div class="alts"></div></div>
@@ -464,6 +469,7 @@
         return easeOut((now - animStart - order * ANIM_STAGGER_MS) / ANIM_GROW_MS);
       };
       const g = el("g", { opacity: s.opacity }, layer);
+      if (model.hint) drawHint(model.hint.square, board, s.color, g);
       // Engine candidates: thin, faint.
       for (const c of model.candidates || []) {
         const pts = arrowPolygon(c.from, c.to, board, model.flipped, Math.max(3, s.width * 0.45));
@@ -498,6 +504,8 @@
         const pts = arrowPolygon(model.best.from, model.best.to, board, model.flipped, s.width, p);
         if (pts) el("polygon", { points: pts, fill: s.color, stroke: "rgba(0,0,0,0.35)", "stroke-width": 1.2 }, g);
       }
+      if (model.badge) drawBadge(model.badge, board, layer);
+      if (model.evalBar) drawEvalBar(model.evalBar, board, Math.max(0.8, s.opacity), layer);
       if (s.showCoordinates) {
         const cell = board[2] / 8;
         for (let i = 0; i < 8; i++) {
@@ -513,6 +521,62 @@
     svg.style.visibility = capturing ? "hidden" : "visible";
     drawHud(board);
     if (animating) rafId = requestAnimationFrame(render);
+  }
+
+  /** The square of the piece to move (hint mode). */
+  function drawHint(sq, board, color, parent) {
+    const r = squareRect(sq, board, model.flipped);
+    const border = Math.max(3, r[2] * 0.08);
+    el("rect", { x: r[0], y: r[1], width: r[2], height: r[3], fill: color, opacity: 0.43 }, parent);
+    el("rect", {
+      x: r[0] + border / 2, y: r[1] + border / 2, width: r[2] - border, height: r[3] - border,
+      fill: "none", stroke: color, "stroke-width": border,
+    }, parent);
+  }
+
+  /** The grade of the last move: a disc at the top right of its square. */
+  function drawBadge(badge, board, parent) {
+    const r = squareRect(badge.square, board, model.flipped);
+    const radius = Math.max(8, r[2] * 0.2);
+    const cx = r[0] + r[2] - radius * 0.55;
+    const cy = r[1] + radius * 0.55;
+    el("circle", { cx, cy, r: radius, fill: badge.color, stroke: "rgba(255,255,255,0.92)", "stroke-width": Math.max(1.2, radius * 0.12) }, parent);
+    const size = Math.max(6, radius * (badge.symbol.length < 2 ? 1.15 : 0.95));
+    const t = el("text", {
+      x: cx, y: cy, "text-anchor": "middle", "dominant-baseline": "central", "font-size": size, "font-weight": 700, fill: "#fff",
+    }, parent);
+    t.textContent = badge.symbol;
+  }
+
+  /** Evaluation bar beside the board: left of it, or right when the board
+   * touches the window's left edge. White's share grows from White's side. */
+  function drawEvalBar(bar, board, opacity, parent) {
+    const width = Math.max(10, board[2] / 36);
+    const gap = Math.max(4, width * 0.35);
+    let x = board[0] - gap - width;
+    if (x < 2) x = board[0] + board[2] + gap;
+    const y = board[1];
+    const h = board[3];
+    const g = el("g", { opacity }, parent);
+    el("rect", { x, y, width, height: h, rx: 3, fill: "rgb(64,61,57)", stroke: "rgba(30,29,27,0.9)", "stroke-width": 1 }, g);
+    if (bar.white === null || bar.white === undefined) return;
+    const part = (h * Math.max(0, Math.min(100, bar.white))) / 100;
+    const top = model.flipped ? y : y + h - part;
+    el("rect", { x, y: top, width, height: part, rx: 3, fill: "rgb(240,240,236)" }, g);
+    el("line", { x1: x, y1: y + h / 2, x2: x + width, y2: y + h / 2, stroke: "rgba(129,182,76,0.8)", "stroke-width": 1 }, g);
+    if (!bar.text) return;
+    const whiteAhead = bar.white >= 50;
+    const atBottom = whiteAhead !== !!model.flipped;
+    const size = Math.max(6, width * 0.42);
+    const t = el("text", {
+      x: x + width / 2,
+      y: atBottom ? y + h - 3 : y + 3 + size,
+      "text-anchor": "middle",
+      "font-size": size,
+      "font-weight": 700,
+      fill: whiteAhead ? "rgb(43,41,38)" : "rgb(235,235,230)",
+    }, g);
+    t.textContent = bar.text;
   }
 
   function drawHud(board) {
@@ -535,8 +599,13 @@
     hud.style.width = `${board[2]}px`;
     hud.style.height = `${height}px`;
     hud.classList.toggle("muted", !!info.muted);
+    hud.classList.toggle("hint", !!info.hint);
     hud.querySelector(".bar").style.background = info.muted ? "#6e6c68" : s.color;
-    hud.querySelector(".label").textContent = info.label;
+    hud.querySelector(".label .lab").textContent = info.label;
+    const note = hud.querySelector(".label .note");
+    note.textContent = model.note ? model.note.text : "";
+    note.style.color = model.note && model.note.color ? model.note.color : "#8c8a86";
+    note.title = note.textContent;
     hud.querySelector(".move").textContent = info.headline || "—";
     const ev = hud.querySelector(".eval");
     ev.textContent = info.eval || "";
@@ -544,7 +613,12 @@
     hud.querySelector(".meta").textContent = info.meta || "";
     const buttons = hud.querySelector(".buttons");
     buttons.style.display = s.showButtons ? "flex" : "none";
+    // Keep the note on the label row clear of the buttons.
+    hud.querySelector(".label").style.right = s.showButtons ? `${buttons.offsetWidth + 16}px` : "10px";
     buttons.querySelector("[data-action=keybinds]").classList.toggle("on", keybindsOpen);
+    const hintButton = buttons.querySelector("[data-action=hint_mode]");
+    hintButton.classList.toggle("on", !!model.hintMode && model.hintMode !== "off");
+    hintButton.title = `Hint mode: ${model.hintMode || "off"} (off / piece / tactic)`;
     const swap = buttons.querySelector("[data-action=toggle_turn]");
     swap.title = model.turn ? `Switch side to move (${model.turn} to move)` : "Switch side to move";
     const row = hud.querySelector(".alts");

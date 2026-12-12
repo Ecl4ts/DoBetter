@@ -624,8 +624,13 @@ def draw_hud(
     muted: bool = False,
     alternatives: Sequence[tuple] = (),
     reserve_right: float = 0.0,
+    note: str = "",
+    note_colour: Optional[QColor] = None,
 ) -> None:
     """Panel under the board.
+
+    ``note`` is a short line at the end of the label row (the opening's
+    name, or how the last move was graded).
 
     ``reserve_right`` keeps the end of row 1 free for the overlay buttons.
 
@@ -658,6 +663,22 @@ def draw_hud(
         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
         label,
     )
+    if note:
+        label_width = QFontMetricsF(label_font).horizontalAdvance(label)
+        note_font = QFont(label_font)
+        note_font.setBold(False)
+        note_font.setPointSizeF(7.5)
+        note_left = x + 18 + label_width + 12
+        note_right = x + width - 10 - max(0.0, reserve_right)
+        if note_right - note_left > 30:
+            painter.setFont(note_font)
+            painter.setPen(QColor(note_colour) if note_colour is not None else QColor(140, 138, 134, 255))
+            text = QFontMetricsF(note_font).elidedText(note, Qt.TextElideMode.ElideRight, note_right - note_left)
+            painter.drawText(
+                QRectF(note_left, y + 5, note_right - note_left, 12),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
 
     left = x + 18
     right = x + width - 10 - max(0.0, reserve_right)
@@ -807,6 +828,18 @@ class OverlayWindow(QWidget):
         self._layout: tuple[list[dict], list[list[QPointF]], list[Optional[QPointF]]] = ([], [], [])
         # Room kept free at the end of the panel for the clickable buttons.
         self._button_reserve = 0.0
+        # Evaluation bar beside the board: White's winning chance (0..100,
+        # None = unknown) and the score written on it.
+        self._bar_enabled = False
+        self._bar_white: Optional[float] = None
+        self._bar_text = ""
+        # Hint mode: one square lit (the piece to move) instead of arrows.
+        self._hint_square: Optional[int] = None
+        # Grade of the last move: (square, symbol, colour) drawn as a badge.
+        self._badge: Optional[tuple[int, str, QColor]] = None
+        # Short line in the panel's label row.
+        self._note = ""
+        self._note_colour: Optional[QColor] = None
 
     def set_button_reserve(self, pixels: float) -> None:
         pixels = max(0.0, float(pixels))
@@ -889,6 +922,7 @@ class OverlayWindow(QWidget):
             self._start_animation()
         self._from_square = from_square
         self._to_square = to_square
+        self._hint_square = None
         self._alternatives = list(alternatives)
         self._candidates = [(int(f), int(t)) for f, t in candidates]
         self._headline = san
@@ -906,6 +940,7 @@ class OverlayWindow(QWidget):
         self._stop_animation()
         self._from_square = None
         self._to_square = None
+        self._hint_square = None
         self._alternatives = []
         self._candidates = [(int(f), int(t)) for f, t in candidates]
         self._headline = text
@@ -914,6 +949,57 @@ class OverlayWindow(QWidget):
         self._muted = True
         self._label = label
         self.update()
+
+    def set_hint(self, square: Optional[int], label: str, text: str, eval_text: str = "", meta: str = "") -> None:
+        """Hint mode: light up only the piece to move (or nothing, for the
+        "is there a tactic" hint), no arrows."""
+        self._stop_animation()
+        self._from_square = None
+        self._to_square = None
+        self._alternatives = []
+        self._candidates = []
+        self._hint_square = None if square is None else int(square)
+        self._headline = text
+        self._eval_text = eval_text
+        self._meta = meta
+        self._muted = False
+        self._label = label
+        self.update()
+
+    def set_eval_bar(self, enabled: bool, white_percent: Optional[float] = None, text: str = "") -> None:
+        enabled = bool(enabled)
+        white = None if white_percent is None else max(0.0, min(100.0, float(white_percent)))
+        if (enabled, white, text) != (self._bar_enabled, self._bar_white, self._bar_text):
+            self._bar_enabled, self._bar_white, self._bar_text = enabled, white, text
+            self.update()
+
+    def set_badge(self, square: Optional[int], symbol: str = "", colour: str = "") -> None:
+        """Grade badge on ``square`` (None removes it)."""
+        badge = None if square is None else (int(square), symbol, QColor(colour or "#81B64C"))
+        old = self._badge
+        if (badge is None) != (old is None) or (
+            badge is not None and old is not None and (badge[0], badge[1], badge[2].name()) != (old[0], old[1], old[2].name())
+        ):
+            self._badge = badge
+            self.update()
+
+    def set_note(self, text: str, colour: Optional[str] = None) -> None:
+        q = QColor(colour) if colour else None
+        if text != self._note or (q.name() if q else None) != (self._note_colour.name() if self._note_colour else None):
+            self._note = text
+            self._note_colour = q
+            self.update()
+
+    def eval_bar_rect(self) -> QRectF:
+        """Where the evaluation bar goes: left of the board, or right of it
+        when the board touches the screen's left edge."""
+        board = self._board_rect
+        width = max(10.0, board.width() / 36.0)
+        gap = max(4.0, width * 0.35)
+        x = board.left() - gap - width
+        if x < 2.0:
+            x = board.right() + gap
+        return QRectF(x, board.top(), width, board.height())
 
     def _arrow_list(self) -> list[tuple[int, int]]:
         if self._from_square is None or self._to_square is None:
@@ -1054,10 +1140,16 @@ class OverlayWindow(QWidget):
         painter.setOpacity(self._opacity)
 
         if self._content_visible:
+            if self._hint_square is not None:
+                self._paint_hint(painter)
             if self._from_square is not None and self._to_square is not None:
                 self._paint_arrows(painter, self._anim_elapsed())
             elif self._candidates:
                 self._paint_candidates(painter, self._candidates, [])
+            if self._badge is not None:
+                self._paint_badge(painter)
+            if self._bar_enabled:
+                self._paint_eval_bar(painter)
 
             if self._show_coords:
                 self._paint_coords(painter)
@@ -1083,8 +1175,91 @@ class OverlayWindow(QWidget):
                 self._muted,
                 self._hud_alternatives(),
                 self._button_reserve,
+                self._note,
+                self._note_colour,
             )
         painter.end()
+
+    def _paint_hint(self, painter: QPainter) -> None:
+        rect = square_rect(self._hint_square, self._board_rect, self._flipped)
+        cell = rect.width()
+        border = max(3.0, cell * 0.08)
+        painter.save()
+        fill = QColor(self._accent)
+        fill.setAlpha(110)
+        painter.fillRect(rect, fill)
+        pen = QPen(QColor(self._accent), border)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        inset = border / 2.0
+        painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
+        painter.restore()
+
+    def _paint_badge(self, painter: QPainter) -> None:
+        square, symbol, colour = self._badge
+        rect = square_rect(square, self._board_rect, self._flipped)
+        radius = max(8.0, rect.width() * 0.2)
+        centre = QPointF(rect.right() - radius * 0.55, rect.top() + radius * 0.55)
+        painter.save()
+        painter.setOpacity(1.0)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(255, 255, 255, 235), max(1.2, radius * 0.12)))
+        painter.setBrush(colour)
+        painter.drawEllipse(centre, radius, radius)
+        font = painter.font()
+        font.setFamily("Segoe UI")
+        font.setBold(True)
+        font.setPixelSize(max(6, int(radius * (1.15 if len(symbol) < 2 else 0.95))))
+        painter.setFont(font)
+        painter.setPen(QColor(255, 255, 255))
+        painter.drawText(
+            QRectF(centre.x() - radius, centre.y() - radius, radius * 2, radius * 2),
+            Qt.AlignmentFlag.AlignCenter,
+            symbol,
+        )
+        painter.restore()
+
+    def _paint_eval_bar(self, painter: QPainter) -> None:
+        bar = self.eval_bar_rect()
+        painter.save()
+        painter.setOpacity(max(0.8, self._opacity))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(30, 29, 27, 230), 1))
+        painter.setBrush(QColor(64, 61, 57, 235))
+        painter.drawRoundedRect(bar, 3, 3)
+        white = self._bar_white
+        if white is not None:
+            share = white / 100.0
+            h = bar.height() * share
+            # White's part grows from White's side of the board.
+            if self._flipped:
+                part = QRectF(bar.left(), bar.top(), bar.width(), h)
+            else:
+                part = QRectF(bar.left(), bar.bottom() - h, bar.width(), h)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(240, 240, 236, 245))
+            painter.drawRoundedRect(part, 3, 3)
+            # Midline.
+            painter.setPen(QPen(QColor(129, 182, 76, 200), 1))
+            mid = bar.center().y()
+            painter.drawLine(QPointF(bar.left(), mid), QPointF(bar.right(), mid))
+            if self._bar_text:
+                font = painter.font()
+                font.setFamily("Segoe UI")
+                font.setBold(True)
+                font.setPixelSize(max(6, int(bar.width() * 0.42)))
+                painter.setFont(font)
+                white_ahead = white >= 50.0
+                at_bottom = white_ahead != self._flipped
+                box = QRectF(bar.left() - 4, 0, bar.width() + 8, bar.width() * 0.9)
+                if at_bottom:
+                    box.moveBottom(bar.bottom() - 2)
+                else:
+                    box.moveTop(bar.top() + 2)
+                painter.setPen(QColor(43, 41, 38) if white_ahead else QColor(235, 235, 230))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, self._bar_text)
+        painter.restore()
 
     def _paint_arrows(self, painter: QPainter, t: float) -> None:
         """Draw the suggestion ``t`` ms into its entrance animation.

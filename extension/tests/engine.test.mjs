@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Board, Move } from "../lib/chess.js";
-import { Engine, ENGINE_NAMES, parseInfo } from "../lib/engine.js";
+import { Engine, ENGINE_NAMES, drawnByRepetition, historyKeys, parseInfo, uciPosition } from "../lib/engine.js";
 
 /** Answers like Stockfish: the first legal moves as lines, +30cp for the mover. */
 function fakeWorker(log = []) {
@@ -22,7 +22,12 @@ function fakeWorker(log = []) {
         reply("uciok");
       } else if (text === "isready") reply("readyok");
       else if (text.startsWith("setoption name MultiPV")) multipv = Number(text.split(" ").pop());
-      else if (text.startsWith("position fen ")) fen = text.slice(13);
+      else if (text.startsWith("position fen ")) {
+        const [start, moves] = text.slice(13).split(" moves ");
+        const b = new Board(start);
+        for (const uci of moves ? moves.split(" ") : []) b.push(Move.fromUci(uci));
+        fen = b.fen();
+      }
       else if (text.startsWith("go")) {
         const board = new Board(fen);
         const moves = board.legalMoves().slice(0, multipv);
@@ -144,4 +149,102 @@ test("an engine that crashes on start falls back to lite", async () => {
   const result = await analyse(engine, START);
   assert.equal(result.engine, "Stockfish 19 lite");
   engine.terminate();
+});
+
+// ---------------------------------------------------------------- repetitions
+
+/** Knights out and back twice, then out again: Black's ...Ng8 now repeats the start a third time. */
+function shuffledGame() {
+  const board = new Board();
+  for (const uci of ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1"]) board.push(Move.fromUci(uci));
+  return board;
+}
+
+/**
+ * Answers the full search with a 0.00 line that repeats (...Ng8), and a search
+ * limited by "searchmoves" with the first allowed move at ``otherCp``.
+ */
+function repetitionWorker(log, otherCp) {
+  const worker = {
+    onmessage: null,
+    terminate() {},
+    postMessage(text) {
+      log.push(text);
+      const reply = (line) => setTimeout(() => worker.onmessage?.({ data: line }), 0);
+      if (text === "uci") reply("uciok");
+      else if (text === "isready") reply("readyok");
+      else if (text.startsWith("go")) {
+        const allowed = text.split(" searchmoves ")[1];
+        if (allowed) {
+          const move = allowed.split(" ")[0];
+          reply(`info depth 12 multipv 1 score cp ${otherCp} nodes 1 pv ${move}`);
+          reply(`bestmove ${move}`);
+        } else {
+          reply("info depth 12 multipv 1 score cp 0 nodes 1 pv f6g8 g1f3 g8f6");
+          reply("bestmove f6g8");
+        }
+      }
+    },
+  };
+  return worker;
+}
+
+const analyseGame = (engine, position, cfg, options = {}) =>
+  new Promise((resolve, reject) => engine.analyze(position, cfg, { ...options, onDone: resolve, onError: reject }));
+
+test("the game's moves are sent with the position", async () => {
+  const log = [];
+  const engine = new Engine(() => repetitionWorker(log, 0));
+  await analyseGame(engine, shuffledGame(), { depth: 10, movetimeMs: 200, multipv: 1 });
+  assert.ok(log.includes(`position fen ${new Board().fen()} moves g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1`));
+});
+
+test("only moves since the last capture or pawn move are sent", () => {
+  const board = new Board();
+  for (const uci of ["e2e4", "g8f6", "g1f3"]) board.push(Move.fromUci(uci));
+  const afterPawn = new Board();
+  afterPawn.push(Move.fromUci("e2e4"));
+  assert.equal(uciPosition(board), `position fen ${afterPawn.fen()} moves g8f6 g1f3`);
+  assert.equal(uciPosition(new Board()), `position fen ${new Board().fen()}`);
+});
+
+test("a board whose castling rights were corrected is sent as it stands", () => {
+  const board = shuffledGame();
+  board.castling = 0; // the tracker knows the kings have moved
+  assert.equal(uciPosition(board), `position fen ${board.fen()}`);
+});
+
+test("a repetition draw is spotted from the game's history", () => {
+  const board = shuffledGame();
+  assert.ok(drawnByRepetition(board, { score_cp: 0, mate: null, pv: ["f6g8"] }));
+  assert.ok(!drawnByRepetition(board, { score_cp: -250, mate: null, pv: ["f6g8"] }));
+  assert.ok(!drawnByRepetition(board, { score_cp: 0, mate: null, pv: ["e7e5"] }));
+  assert.deepEqual(historyKeys(new Board()), [new Board().epd()]);
+});
+
+test("on request, a move that plays on replaces the repetition draw", async () => {
+  const log = [];
+  const engine = new Engine(() => repetitionWorker(log, -40));
+  const result = await analyseGame(engine, shuffledGame(), { depth: 10, movetimeMs: 200, multipv: 2 }, { avoidRepetition: true });
+  assert.equal(result.avoided_repetition, true);
+  assert.notEqual(result.best_move, "f6g8");
+  assert.equal(result.lines.length, 2);
+  assert.equal(result.lines[1].best_move, "f6g8"); // the draw is still listed, last
+  const limited = log.find((t) => t.includes(" searchmoves "));
+  assert.ok(limited && !limited.split(" searchmoves ")[1].split(" ").includes("f6g8"));
+});
+
+test("the draw stays when playing on is clearly worse", async () => {
+  const engine = new Engine(() => repetitionWorker([], -180));
+  const result = await analyseGame(engine, shuffledGame(), { depth: 10, movetimeMs: 200, multipv: 1 }, { avoidRepetition: true });
+  assert.equal(result.best_move, "f6g8");
+  assert.equal(result.avoided_repetition, undefined);
+});
+
+test("without the option the draw is left alone", async () => {
+  const log = [];
+  const engine = new Engine(() => repetitionWorker(log, 50));
+  const result = await analyseGame(engine, shuffledGame(), { depth: 10, movetimeMs: 200, multipv: 1 });
+  assert.equal(result.best_move, "f6g8");
+  assert.ok(!log.some((t) => t.includes("searchmoves")));
 });

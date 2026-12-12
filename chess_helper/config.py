@@ -11,7 +11,7 @@ APP_NAME = "DoBetter"
 APP_ID = "DoBetter"
 # The settings folder's name before the rename; see migration.py.
 LEGACY_APP_ID = "ChessHelper"
-APP_VERSION = "26.2.2"
+APP_VERSION = "26.3.0"
 
 DEFAULT_HOTKEYS = {
     "select_board": "Ctrl+Alt+B",
@@ -23,6 +23,8 @@ DEFAULT_HOTKEYS = {
     "toggle_turn": "Ctrl+Alt+T",
     "flip_board": "Ctrl+Alt+F",
     "copy_fen": "Ctrl+Alt+C",
+    "review_game": "Ctrl+Alt+G",
+    "hint_mode": "Ctrl+Alt+I",
     "settings": "Ctrl+Alt+S",
     "quit": "Ctrl+Alt+Q",
 }
@@ -37,6 +39,8 @@ HOTKEY_LABELS = {
     "toggle_turn": "Switch side to move",
     "flip_board": "Flip board",
     "copy_fen": "Copy FEN",
+    "review_game": "Review game",
+    "hint_mode": "Hint mode (off / piece / tactic)",
     "settings": "Settings",
     "quit": "Quit",
 }
@@ -44,6 +48,9 @@ HOTKEY_LABELS = {
 
 # Most candidate moves the overlay can draw (Stockfish MultiPV lines).
 MAX_CANDIDATES = 10
+
+HINT_MODES = ("off", "piece", "tactic")
+FEEDBACK_MODES = ("off", "mine", "both")
 
 
 # Think-time presets used by every time slider (milliseconds). A non-linear
@@ -110,6 +117,7 @@ SOUND_EVENTS: dict[str, tuple[str, str]] = {
     "warning": ("Needs attention", "nope-03"),
     "game_over": ("Game over", "alert-01"),
     "hotkey": ("Hotkey pressed", "none"),
+    "mistake": ("You made a mistake or blunder", "none"),
 }
 
 
@@ -143,6 +151,20 @@ class EngineConfig:
     # Use the opponent's thinking time to analyse their likely replies, so the
     # answer is ready (or nearly) as soon as they move. Stockfish only.
     ponder: bool = True
+    # Remember Stockfish's answers for opening positions and show them at
+    # once the next time the position is on the board (opening_cache.py).
+    # Off unless turned on in Settings.
+    opening_cache: bool = False
+    # On your turn, steer away from moves that repeat the position into a
+    # draw, unless every other move is clearly worse (engine.py).
+    avoid_repetition: bool = True
+    # Folder with Syzygy endgame tablebase files (*.rtbw / *.rtbz), passed to
+    # Stockfish as SyzygyPath. Empty = none.
+    syzygy_path: str = ""
+    # While the board can't be seen (browser minimised or covered) or the PC
+    # runs on battery: no thinking on the opponent's turn, and on battery
+    # half the threads.
+    power_saver: bool = True
     stockfish_path: str = ""
     builtin_depth: int = 4
     builtin_movetime_ms: int = 2000
@@ -160,6 +182,10 @@ class CaptureConfig:
     timing_version: int = 3
     auto_follow: bool = True
     pixel_change_threshold: float = 0.35  # percent of changed board pixels
+    # Keep the board in place when the browser window moves, find it again
+    # when the window is resized or the page zoomed, and pause while the
+    # window is minimised or covered.
+    follow_window: bool = True
 
 
 @dataclass
@@ -191,6 +217,16 @@ class OverlayConfig:
     color_outline: str = "#81B64C"
     # Auto-detect, swap-side and keybinds buttons at the end of the move panel.
     show_buttons: bool = True
+    # Evaluation bar beside the board.
+    eval_bar: bool = True
+    # off = arrows as usual; piece = only light up the piece to move;
+    # tactic = only say whether there is a tactic (no move shown).
+    hint_mode: str = "off"
+    # Grade badge (best, good, mistake...) on the last move:
+    # off | mine (your moves) | both.
+    move_feedback: str = "mine"
+    # Name of the opening in the move panel.
+    show_opening: bool = True
 
 
 @dataclass
@@ -342,6 +378,12 @@ def _sanitize(cfg: Config) -> None:
     e.hash_mb = _int(e.hash_mb, d_engine.hash_mb, 16, 4096)
     e.multipv = _int(e.multipv, d_engine.multipv, 1, 3)
     e.ponder = _bool(e.ponder, d_engine.ponder)
+    e.opening_cache = _bool(e.opening_cache, d_engine.opening_cache)
+    e.avoid_repetition = _bool(e.avoid_repetition, d_engine.avoid_repetition)
+    e.power_saver = _bool(e.power_saver, d_engine.power_saver)
+    if not isinstance(e.syzygy_path, str):
+        e.syzygy_path = ""
+    e.syzygy_path = e.syzygy_path.strip()[:1024]
     e.builtin_depth = _int(e.builtin_depth, d_engine.builtin_depth, 1, 8)
     e.builtin_movetime_ms = _int(e.builtin_movetime_ms, d_engine.builtin_movetime_ms, 100, 60000)
     if e.kind not in ("auto", "stockfish", "builtin"):
@@ -354,6 +396,7 @@ def _sanitize(cfg: Config) -> None:
     c.settle_ms = _int(c.settle_ms, d_capture.settle_ms, 0, 1000)
     c.pixel_change_threshold = _float(c.pixel_change_threshold, d_capture.pixel_change_threshold, 0.0, 20.0)
     c.auto_follow = _bool(c.auto_follow, d_capture.auto_follow)
+    c.follow_window = _bool(c.follow_window, d_capture.follow_window)
 
     o = cfg.overlay
     o.width = _int(o.width, d_overlay.width, 3, 24)
@@ -366,9 +409,13 @@ def _sanitize(cfg: Config) -> None:
             setattr(o, name, getattr(d_overlay, name))
     for name in (
         "enabled", "show_hud", "only_my_turn", "show_opponent_best", "show_coordinates", "animate",
-        "keep_candidates", "outline_board",
+        "keep_candidates", "outline_board", "show_buttons", "eval_bar", "show_opening",
     ):
         setattr(o, name, _bool(getattr(o, name), getattr(d_overlay, name)))
+    if o.hint_mode not in HINT_MODES:
+        o.hint_mode = d_overlay.hint_mode
+    if o.move_feedback not in FEEDBACK_MODES:
+        o.move_feedback = d_overlay.move_feedback
 
     r = cfg.recognition
     r.score_threshold = _float(r.score_threshold, d_recog.score_threshold, 0.40, 0.95)

@@ -7,6 +7,19 @@ import cv2
 import mss
 import numpy as np
 
+try:
+    # mss copies the screen with CAPTUREBLT, which also pulls in every
+    # layered window: Windows has to sync them and can flicker the mouse
+    # cursor on each grab, and grabs occasionally took ~90 ms instead of
+    # ~10 ms. DoBetter's overlay is excluded from capture anyway, and a plain
+    # copy gives the same pixels.
+    from mss.windows import gdi as _mss_gdi
+
+    if hasattr(_mss_gdi, "CAPTUREBLT"):
+        _mss_gdi.CAPTUREBLT = 0
+except Exception:
+    pass
+
 
 class ScreenCapture:
     """Small wrapper around mss. All coordinates are physical screen pixels.

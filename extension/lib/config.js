@@ -30,7 +30,11 @@ export const SOUND_EVENTS = {
   warning: ["Needs attention", "nope-03"],
   game_over: ["Game over", "alert-01"],
   hotkey: ["Shortcut pressed", "none"],
+  mistake: ["You made a mistake or blunder", "none"],
 };
+
+export const HINT_MODES = ["off", "piece", "tactic"];
+export const FEEDBACK_MODES = ["off", "mine", "both"];
 
 export const BUNDLED_SOUNDS = [
   "staplebops-01", "staplebops-02", "staplebops-03", "staplebops-04", "staplebops-05", "staplebops-06", "staplebops-07",
@@ -61,6 +65,8 @@ export const COMMAND_LABELS = {
   toggle_turn: "Switch side to move",
   flip_board: "Flip board",
   copy_fen: "Copy FEN",
+  review_game: "Review game",
+  hint_mode: "Hint mode (off / piece / tactic)",
 };
 
 export function defaultConfig() {
@@ -80,6 +86,12 @@ export function defaultConfig() {
       hash_mb: 64,
       // Analyse the opponent's likely replies while they think.
       ponder: true,
+      // On your turn, prefer a move that plays on over a repetition draw,
+      // unless it is clearly worse.
+      avoid_repetition: true,
+      // While the tab or the panel is hidden: no thinking on the opponent's
+      // turn and slower board checks.
+      power_saver: true,
     },
     capture: {
       auto_follow: true,
@@ -108,6 +120,15 @@ export function defaultConfig() {
       outline_board: false,
       color_outline: "#81B64C",
       show_buttons: true,
+      // Evaluation bar beside the board.
+      eval_bar: true,
+      // off = arrows as usual; piece = only light up the piece to move;
+      // tactic = only say whether there is a tactic (no move shown).
+      hint_mode: "off",
+      // Grade badge (best, good, mistake...) on the last move: off | mine | both.
+      move_feedback: "mine",
+      // Name of the opening under the board.
+      show_opening: true,
     },
     recognition: {
       score_threshold: 0.7,
@@ -157,6 +178,8 @@ export function sanitize(data) {
   cfg.engine.multipv = num(e.multipv, d.engine.multipv, 1, 3);
   cfg.engine.hash_mb = num(e.hash_mb, d.engine.hash_mb, 16, 512);
   cfg.engine.ponder = bool(e.ponder, d.engine.ponder);
+  cfg.engine.avoid_repetition = bool(e.avoid_repetition, d.engine.avoid_repetition);
+  cfg.engine.power_saver = bool(e.power_saver, d.engine.power_saver);
 
   cfg.capture.auto_follow = bool(c.auto_follow, d.capture.auto_follow);
   cfg.capture.poll_ms = num(c.poll_ms, d.capture.poll_ms, 600, 30000);
@@ -172,10 +195,12 @@ export function sanitize(data) {
   }
   for (const name of [
     "enabled", "show_hud", "only_my_turn", "show_opponent_best", "show_coordinates", "animate", "keep_candidates",
-    "outline_board", "show_buttons",
+    "outline_board", "show_buttons", "eval_bar", "show_opening",
   ]) {
     cfg.overlay[name] = bool(o[name], d.overlay[name]);
   }
+  cfg.overlay.hint_mode = HINT_MODES.includes(o.hint_mode) ? o.hint_mode : d.overlay.hint_mode;
+  cfg.overlay.move_feedback = FEEDBACK_MODES.includes(o.move_feedback) ? o.move_feedback : d.overlay.move_feedback;
 
   cfg.recognition.score_threshold = num(r.score_threshold, d.recognition.score_threshold, 0.4, 0.95, false);
   cfg.recognition.cluster_threshold = num(r.cluster_threshold, d.recognition.cluster_threshold, 0.8, 0.995, false);

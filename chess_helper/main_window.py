@@ -36,6 +36,7 @@ from .config import (
     think_time_index,
 )
 from .theme import ACCENT, BORDER, TEXT, TEXT_MUTED, TEXT_STRONG, make_button, refresh
+from .position import game_over
 from .vision import Classification
 from .widgets import (
     BoardPreview,
@@ -417,6 +418,12 @@ class MainWindow(QMainWindow):
         card = Card(margins=(14, 12, 14, 12), spacing=7)
         layout = card.body
         layout.addWidget(micro("POSITION"))
+        self.opening_label = QLabel("")
+        self.opening_label.setProperty("role", "small")
+        self.opening_label.setWordWrap(True)
+        self.opening_label.setToolTip("Opening name from the Lichess openings list (CC0).")
+        self.opening_label.hide()
+        layout.addWidget(self.opening_label)
 
         turn_row = QHBoxLayout()
         turn_row.addWidget(QLabel("Turn"))
@@ -449,6 +456,14 @@ class MainWindow(QMainWindow):
         flip.clicked.connect(self.controller.flip_board)
         buttons.addWidget(flip)
         layout.addLayout(buttons)
+        review = make_button(
+            "Review game",
+            "secondary",
+            28,
+            tooltip="Accuracy, an evaluation graph, mistakes and blunders with the better move, and the PGN",
+        )
+        review.clicked.connect(lambda: self.controller.review_game())
+        layout.addWidget(review)
         return card
 
     def _build_recognition_card(self) -> QWidget:
@@ -647,6 +662,9 @@ class MainWindow(QMainWindow):
         controller = self.controller
         info = controller.best_info or {}
         board = controller.board
+        if board is not None and hasattr(controller, "game_board"):
+            # With the moves that led here, so a repetition draw shows.
+            board = controller.game_board()
         thinking = controller.thinking
         if thinking:
             self.spinner.start()
@@ -687,7 +705,7 @@ class MainWindow(QMainWindow):
             self.engine_label.setText("No engine")
             return
 
-        if board.is_game_over(claim_draw=True):
+        if game_over(board):
             outcome = board.outcome(claim_draw=True)
             text = "Game over"
             if outcome and outcome.winner is not None:
@@ -765,6 +783,12 @@ class MainWindow(QMainWindow):
 
     def refresh_position(self) -> None:
         board = self.controller.board
+        try:
+            opening = self.controller.opening_text() if board is not None else ""
+        except Exception:  # noqa: BLE001 - the card must still refresh
+            opening = ""
+        self.opening_label.setText(opening)
+        self.opening_label.setVisible(bool(opening))
         if board is None:
             self.turn_button.setText("White to move")
             self.turn_button.setEnabled(False)

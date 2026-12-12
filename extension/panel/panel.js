@@ -8,8 +8,11 @@ import { Engine, ENGINE_NAMES } from "../lib/engine.js";
 import { AutoPieceIdentifier, loadPieceModel } from "../lib/pieceid.js";
 import { Sounds } from "../lib/sounds.js";
 import { GLYPHS, PIECE_LABELS, PIECE_NAMES, TemplateLibrary, squareForIndex } from "../lib/vision.js";
-import { Move, squareName } from "../lib/chess.js";
+import { Move, STARTING_BOARD_FEN, squareName } from "../lib/chess.js";
 import { pvSan } from "../lib/position.js";
+import { loadOpenings } from "../lib/openings.js";
+import { QuickEvaluator } from "../lib/quick.js";
+import { ReviewDialog } from "./review-dialog.js";
 
 const VERSION = chrome.runtime.getManifest().version;
 const STOCKFISH = {
@@ -21,10 +24,10 @@ const FULL_START_TIMEOUT_MS = 120000;
 // Sites where the panel looks for a board on its own; others need a click.
 const CHESS_HOSTS = ["lichess.org", "chess.com", "chess24.com", "chesstempo.com", "chessbase.com", "worldchess.com", "playstrategy.org", "chessable.com"];
 const WHATS_NEW = [
-  "Chess Helper is now DoBetter, with a new logo. Your settings and learned pieces are kept.",
-  "Works in Chrome, Brave, Edge and other Chromium browsers. It reads the board in your tab, follows the game and draws Stockfish's move on the page.",
-  "Full Stockfish 19 with its big network now runs inside your browser, and thinks ahead on the opponent's turn. Switch to the lite engine in Settings if your computer is slow.",
-  "Keyboard shortcuts work inside the browser: Alt+Shift+S scans, Alt+Shift+A toggles auto-follow, Alt+Shift+H shows or hides the overlay. Change them with Change shortcuts under Keyboard shortcuts.",
+  "Review game: accuracy for both sides, a win-chance graph and every move graded from Best to Blunder, with the better move. Copy or download the game as PGN with its evaluations.",
+  "Move feedback: after each of your moves a badge on the board says how good it was, and a sound plays on a mistake or blunder. Choose My moves, Both sides or Off in Settings.",
+  "Hint mode for practice: show only the piece to move, or only say whether there's a tactic, instead of the best move. Cycle it with the ? button on the move panel.",
+  "An evaluation bar beside the board, the opening's name on the move panel, and a power saver: while the panel is hidden the board isn't read, and when hidden or on battery Stockfish doesn't think ahead.",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +35,8 @@ const urlFor = (path) => chrome.runtime.getURL(path);
 
 let controller;
 let engine;
+let quick = null;
+let reviewDialog = null;
 let store;
 let windowId;
 let tabId = null;
@@ -129,8 +134,21 @@ const actions = {
   toggle_turn: () => controller.toggleTurn(),
   flip_board: () => controller.flipBoard(),
   copy_fen: () => copyFen(),
+  review_game: () => openReview(),
+  hint_mode: () => controller.cycleHintMode(),
   open_shortcuts: () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" }),
 };
+
+function openReview() {
+  const record = controller.reviewRecord();
+  if (!record) {
+    controller._setStatus(controller.status.text, controller.status.kind, "No moves to review yet: the review covers moves seen while the board is watched.");
+    controller._touch();
+    return;
+  }
+  if (showSettings.open) showSettings(false);
+  if (!reviewDialog.open) reviewDialog.show(record);
+}
 
 async function copyFen() {
   if (!controller.board) return;
@@ -162,6 +180,8 @@ function wireButtons() {
   $("turn").onclick = () => controller.toggleTurn();
   $("flip").onclick = () => controller.flipBoard();
   $("new-game").onclick = () => controller.newGame();
+  $("review-game").onclick = () => run(actions.review_game);
+  $("hint-mode").onclick = () => run(actions.hint_mode);
   $("copy-fen").onclick = () => run(copyFen);
   $("load-fen").onclick = () => {
     const error = controller.loadFen($("fen").value.trim());
@@ -281,6 +301,16 @@ function drawPreview() {
     }
   }
   const model = controller.overlayModel();
+  if (model.hint) {
+    const [x, y] = centre(model.hint.square);
+    pctx.globalAlpha = 0.45;
+    pctx.fillStyle = controller.cfg.overlay.color;
+    pctx.fillRect(x - cell / 2, y - cell / 2, cell, cell);
+    pctx.globalAlpha = 1;
+    pctx.strokeStyle = controller.cfg.overlay.color;
+    pctx.lineWidth = Math.max(3, cell * 0.08);
+    pctx.strokeRect(x - cell / 2 + 2, y - cell / 2 + 2, cell - 4, cell - 4);
+  }
   pctx.globalAlpha = 0.85;
   for (const a of model.alternatives) arrow(a.from, a.to, a.color, cell * 0.12);
   if (model.best) arrow(model.best.from, model.best.to, controller.cfg.overlay.color, cell * 0.17);
@@ -336,9 +366,16 @@ function render() {
   const info = c.bestInfo || {};
   const move = c.bestMove();
   const final = !c.thinking && info.final;
-  $("best-label").textContent = c.analysisPaused ? "WAITING FOR YOUR TURN" : c.thinking ? "THINKING" : "BEST MOVE";
-  $("best-move").textContent = move && board ? board.san(move) : "—";
-  $("eval-value").textContent = info.best_move ? formatEval(info.score_cp, info.mate) : "—";
+  const hinting = !!board && c._hinting();
+  $("best-label").textContent = c.analysisPaused ? "WAITING FOR YOUR TURN" : c.thinking ? "THINKING" : hinting ? "HINT" : "BEST MOVE";
+  $("best-move").classList.toggle("hint", hinting);
+  if (hinting) {
+    const hud = c.overlayModel().hud;
+    $("best-move").textContent = hud && hud.hint ? hud.headline : "—";
+  } else {
+    $("best-move").textContent = move && board ? board.san(move) : "—";
+  }
+  $("eval-value").textContent = info.best_move && !hinting ? formatEval(info.score_cp, info.mate) : "—";
   const bits = [];
   if (info.best_move) {
     bits.push(info.engine || engine.name);
@@ -347,10 +384,10 @@ function render() {
   } else if (c.engineStopped) bits.push("Engine stopped");
   $("engine-meta").textContent = bits.join(" · ");
   $("engine-name").textContent = engine.name;
-  $("pv").textContent = board && info.pv ? pvSan(board, info.pv) : "";
+  $("pv").textContent = board && info.pv && !hinting ? pvSan(board, info.pv) : "";
   const lines = $("lines");
   lines.replaceChildren();
-  if (final && board && info.lines && info.lines.length > 1) {
+  if (final && board && !hinting && info.lines && info.lines.length > 1) {
     const colours = [cfg.overlay.color, cfg.overlay.color_2, cfg.overlay.color_3];
     info.lines.slice(0, 3).forEach((line, i) => {
       const row = document.createElement("div");
@@ -373,6 +410,17 @@ function render() {
   else if (typeof info.score_cp === "number") pawns = info.score_cp / 100;
   const share = 50 + 50 * (2 / (1 + Math.exp(-0.45 * pawns)) - 1);
   $("eval-fill").style.height = `${Math.max(2, Math.min(98, share))}%`;
+
+  // Move feedback, opening and the game buttons.
+  const note = c._feedbackNote;
+  $("grade-note").hidden = !note.text;
+  $("grade-note").textContent = note.text;
+  $("grade-note").style.color = note.color || "";
+  $("opening").textContent = board ? c.openingText() || (board.boardFen() === STARTING_BOARD_FEN ? "Starting position" : "Opening not in the book") : "No board yet";
+  const hintNames = { off: "off", piece: "piece", tactic: "tactic" };
+  $("hint-mode").textContent = `Hints: ${hintNames[cfg.overlay.hint_mode] || "off"}`;
+  $("hint-mode").classList.toggle("stopped", cfg.overlay.hint_mode !== "off");
+  $("review-game").disabled = !c.reviewRecord();
 
   // Recognition summary.
   const counts = c.library.counts;
@@ -556,11 +604,20 @@ const SETTINGS = [
     ["overlay.color_outline", "color", "Board outline"],
     ["overlay.only_my_turn", "check", "Only show advice on my turn"],
     ["overlay.show_opponent_best", "check", "Show the opponent's best reply"],
+    ["overlay.eval_bar", "check", "Evaluation bar beside the board"],
+    ["overlay.show_opening", "check", "Show the opening's name on the move panel"],
+  ]],
+  ["Practice", [
+    ["overlay.move_feedback", "select", "Move feedback", [["off", "Off"], ["mine", "My moves"], ["both", "Both sides"]], null, null,
+      "A badge on the board grades each move from Best to Blunder. Meant for games against the computer and analysis."],
+    ["overlay.hint_mode", "select", "Hints", [["off", "Off: show the best move"], ["piece", "Only the piece to move"], ["tactic", "Only say if there's a tactic"]]],
   ]],
   ["Engine", [
     ["engine.variant", "select", "Stockfish (applies after reopening the panel)", [["full", "Full: strongest (big network)"], ["lite", "Lite: starts faster, a little weaker"]]],
+    ["engine.avoid_repetition", "check", "Avoid draws by repetition", null, null, null, "On your turn, recommend a move that keeps the game going unless the others are about a pawn worse."],
     ["engine.ponder", "check", "Think ahead on the opponent's turn"],
     ["engine.hash_mb", "number", "Hash (MB, applies after reopening the panel)", 16, 512],
+    ["engine.power_saver", "check", "Power saver", null, null, null, "While the panel is hidden, don't read the board or think ahead on the opponent's turn. On battery, don't think ahead."],
   ]],
   ["Following the board", [
     ["capture.auto_detect", "check", "Look for the board automatically on chess sites"],
@@ -662,9 +719,10 @@ function buildSettings() {
     if (type === "sound" && controller.cfg.ui.sounds_enabled) sounds.play(value, controller.cfg.ui.sound_volume);
     form.classList.toggle("show-advanced", controller.cfg.ui.show_advanced);
     host.saveConfig(controller.cfg);
+    controller.settingChanged(path);
     controller._updateTimers();
     if (path.startsWith("overlay.") || path.startsWith("engine.")) {
-      if (controller.board && (path === "overlay.arrows" || path === "overlay.candidates" || path.startsWith("engine.") || path.includes("my_turn") || path.includes("opponent"))) {
+      if (controller.board && (path === "overlay.arrows" || path === "overlay.candidates" || path === "overlay.hint_mode" || path.startsWith("engine.") || path.includes("my_turn") || path.includes("opponent"))) {
         controller._beginAnalysis();
       }
       controller.updateOverlay();
@@ -684,6 +742,7 @@ function fillSettings() {
 }
 
 function showSettings(open) {
+  showSettings.open = open;
   $("settings").hidden = !open;
   $("main").hidden = open;
   if (open) fillSettings();
@@ -711,6 +770,18 @@ async function createEngine(variant) {
   return new Engine(lite.createWorker, { name: lite.name });
 }
 
+async function watchBattery() {
+  try {
+    if (!navigator.getBattery) return;
+    const battery = await navigator.getBattery();
+    const update = () => controller.setOnBattery(!battery.charging);
+    battery.addEventListener("chargingchange", update);
+    update();
+  } catch {
+    // No battery information: treat as plugged in.
+  }
+}
+
 // ------------------------------------------------------------------ start
 async function main() {
   $("version").textContent = `Version ${VERSION}`;
@@ -725,10 +796,19 @@ async function main() {
     console.error("Piece model failed to load", error);
     autoPieces = new AutoPieceIdentifier(null);
   }
+  await loadOpenings(urlFor("data/openings.tsv"));
   engine = await createEngine(cfg.engine.variant);
   engine.hashMb = cfg.engine.hash_mb;
-  controller = new Controller({ cfg, library, autoPieces, engine, host });
+  // Move grades, the eval bar and the review use a second, small engine so
+  // they never interrupt the main search. It starts the first time it's needed.
+  quick = new QuickEvaluator(() => {
+    const e = new Engine(() => new Worker(urlFor(STOCKFISH.lite)), { name: ENGINE_NAMES.lite });
+    e.hashMb = 16;
+    return e;
+  });
+  controller = new Controller({ cfg, library, autoPieces, engine, host, quick });
   controller.addEventListener("change", render);
+  reviewDialog = new ReviewDialog(controller, quick);
   commands = await chrome.commands.getAll();
   for (const event of Object.keys(SOUND_EVENTS)) if (cfg.ui.sounds_enabled) sounds.preload(cfg.ui.sounds[event]);
 
@@ -766,6 +846,11 @@ async function main() {
     renderShortcuts();
     controller.updateOverlay();
   });
+  // Power saver: a hidden panel (minimised window) doesn't read the board in
+  // the background or think ahead.
+  document.addEventListener("visibilitychange", () => controller.setHidden(document.hidden));
+  controller.setHidden(document.hidden);
+  watchBattery();
   window.addEventListener("pagehide", () => {
     store.flush();
     sendToTab({ type: "overlay", model: { visible: false } }).catch(() => {});

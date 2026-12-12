@@ -2,6 +2,36 @@
 
 DoBetter shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
 
+## 26.3.0 — 2026-12-12
+
+### Game review
+- **Review game.** The new **Review game** button (or Ctrl+Alt+G) opens a review of the game so far: each side's accuracy, a count of best, excellent, good, book moves, inaccuracies, mistakes and blunders, and an evaluation graph. Click the graph or a move in the list to see it. Every inaccuracy, mistake and blunder shows the better move. Stockfish analyses the moves in the background, and the review fills in as it goes.
+- **PGN.** **Copy PGN** and **Save PGN…** export the game with the opening, the evaluations and the move grades as comments, ready for Lichess or any chess program.
+
+### While you play
+- **Move feedback.** After your move, a badge on its square grades it, and a mistake or blunder names the better move in the panel and can play a sound (Settings → Sounds → *Mistake*). Settings → Overlay → *Move feedback* covers your moves, both sides' moves, or none.
+- **Hint mode.** For practice, Settings → Overlay → *Hint mode* (or Ctrl+Alt+I) shows only the piece to move, or only says whether there's a tactic in the position, instead of the best move.
+- **Opening names.** The panel and the main window name the opening (ECO code and name) from the Lichess openings list.
+- **Evaluation bar.** A bar beside the board shows White's winning chances, with the score.
+- **Endgame tablebases.** Point Settings → Engine → *Endgame tablebases* at a folder of Syzygy files and Stockfish plays those endgames perfectly. The panel shows **TB** when it uses them.
+
+### Window and power
+- **Follows the browser window.** When the browser window moves, the outline and arrows move with it. After a resize or a page zoom, DoBetter finds the board again and the game goes on. Turn it off under Settings → Capture → *Follow the browser window*.
+- **Power saver.** While the browser is minimised or covered, the screen is not read and Stockfish doesn't think ahead on the opponent's turn. On battery, it doesn't think ahead and uses half the threads. Settings → Engine → *Power saver*.
+
+### Also new
+- **Avoid draws by repetition.** On your turn, DoBetter recommends a move that keeps the game going instead of repeating into a draw, unless every other move is clearly worse. When you are losing, the draw is still recommended.
+- **Cache opening positions** (off by default). Keeps Stockfish's answers for the first moves of a game so a position that comes up again is answered at once.
+
+### Browser extension
+- **Review game**, **move feedback**, **hint mode**, **opening names**, the **evaluation bar** and the **power saver** now work in the browser extension too. The new **Game** card on the side panel names the opening and has the **Review game** and **Hints** buttons; the move panel on the page has **?** (hint mode) and **≡** (review) buttons. Both can also get a keyboard shortcut under Keyboard shortcuts → Change shortcuts.
+- The review, the move badges and the eval bar use a second, small Stockfish (lite), so the main analysis is never interrupted. **Download PGN** saves the game as a file.
+- **Power saver** in the extension: while the side panel is hidden, the board isn't read and Stockfish doesn't think ahead on the opponent's turn. On battery, it doesn't think ahead.
+- Endgame tablebases and following the browser window are desktop-only: the extension already follows the page, and its Stockfish can't read tablebase files.
+
+### Fixes
+- Dragging a piece in the browser no longer stutters while the engine is running.
+
 ## 26.2.2 — 2026-12-09
 
 ### Chess Helper is now DoBetter
