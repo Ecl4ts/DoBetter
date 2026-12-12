@@ -372,3 +372,38 @@ def pv_san(board: chess.Board, uci_moves: list[str], limit: int = 9) -> str:
         b.push(move)
     return " ".join(parts)
 
+
+def game_over(board: chess.Board) -> bool:
+    """Whether the game has ended on ``board``.
+
+    Threefold repetition needs ``board`` to carry the moves that led to it.
+    Unlike ``is_game_over(claim_draw=True)``, a repetition the side to move
+    could still reach with a move does not count: they need advice then.
+    """
+    return board.is_game_over() or board.is_fifty_moves() or board.is_repetition(3)
+
+
+def extend_line(line: Optional[chess.Board], previous: chess.Board, moves, board: chess.Board) -> chess.Board:
+    """The game since its last irreversible move, after ``moves`` took
+    ``previous`` to ``board``.
+
+    ``line`` is the result for ``previous`` (or None). Only moves since the
+    last capture, pawn move or lost castling right are kept, since earlier
+    positions cannot come back. When the moves do not add up, the line
+    starts again from ``board``.
+    """
+    if line is None or line.fen() != previous.fen():
+        line = previous.copy(stack=False)
+    else:
+        line = line.copy()
+    for move in moves:
+        if not line.is_legal(move):
+            return board.copy(stack=False)
+        irreversible = line.is_irreversible(move)
+        line.push(move)
+        if irreversible:
+            line = line.copy(stack=False)
+    if line.fen() != board.fen():
+        return board.copy(stack=False)
+    return line
+

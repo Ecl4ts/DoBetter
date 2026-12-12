@@ -2,7 +2,7 @@
 // sync with legal moves, run Stockfish and describe the overlay.
 // Port of the Controller class in chess_helper/app.py.
 
-import { BLACK, Board, KING, Move, ROOK, WHITE, codeColor, codeType, describeStatus, squareFile } from "./chess.js";
+import { BLACK, Board, KING, Move, ROOK, STARTING_BOARD_FEN, WHITE, codeColor, codeType, describeStatus, squareFile } from "./chess.js";
 import { CastlingTracker, HOME_KING, RIGHT_SQUARES } from "./castling.js";
 import { CONFIDENT_BOARD, classificationFromAuto } from "./pieceid.js";
 import { changePercent } from "./imgproc.js";
@@ -21,10 +21,33 @@ import {
   startPositionLabels,
   startPositionUpsideDown,
 } from "./vision.js";
+import { OPENINGS } from "./openings.js";
+import { FEEDBACK as QUICK_FEEDBACK } from "./quick.js";
+import {
+  BLUNDER,
+  COLOURS,
+  GameRecord,
+  MISTAKE,
+  SYMBOLS,
+  evalFromPayload,
+  evalKey,
+  evalKeyFen,
+  finalWinPercent,
+  gradeMove,
+  positionKey,
+  winPercent,
+} from "./review.js";
 
 const MAX_MOTION_MS = 2500; // a board that never settles is read anyway
 const DOM_POLL_MS = 6000; // safety poll when the page reports its own changes
 const DETECT_MIN_SCORE = 2.2;
+const PIECE_NAMES = ["piece", "pawn", "knight", "bishop", "rook", "queen", "king"];
+const OPENING_COLOUR = "#A7A39C";
+export const HINT_MODE_FOOTERS = {
+  off: "Hint mode off: full suggestions.",
+  piece: "Hint mode: only the piece to move is lit up.",
+  tactic: "Hint mode: only says whether there's a tactic.",
+};
 
 export function formatEval(scoreCp, mate) {
   if (mate !== null && mate !== undefined) return mate > 0 ? `M${Math.abs(mate)}` : `-M${Math.abs(mate)}`;
@@ -42,8 +65,10 @@ export class Controller extends EventTarget {
    * ``host`` connects the controller to Chrome (see panel.js):
    *   sendToTab(msg), capture(), region(bitmap, rect), saveConfig(cfg),
    *   saveTemplates(json), playSound(key, volume), shortcuts()
+   * ``quick`` (optional) is a QuickEvaluator (lib/quick.js) for move
+   * feedback, the eval bar and the game review.
    */
-  constructor({ cfg, library, autoPieces, engine, host }) {
+  constructor({ cfg, library, autoPieces, engine, host, quick = null }) {
     super();
     this.cfg = cfg;
     this.library = library || new TemplateLibrary();
@@ -80,6 +105,23 @@ export class Controller extends EventTarget {
     this._orientationNote = "";
     this._pollTimer = null;
     this._confirmTimer = null;
+
+    // Move feedback, eval bar, opening name and the game review.
+    this.quick = quick;
+    this._unsubscribeQuick = quick ? quick.onResult((key, ev) => this._quickEvaluated(key, ev)) : null;
+    this._evals = new Map(); // evalKey -> deepest eval seen
+    this._record = null; // GameRecord of the game being watched
+    this._lastRecord = null;
+    this._grades = new Map(); // ply -> grade, for the current record
+    this._feedbackPending = [];
+    this._feedbackNote = { text: "", color: null };
+    this._badge = null;
+    this._opening = null;
+    this._openingFen = "";
+    this._barValue = null;
+    this._barRequested = "";
+    this.hidden = false; // the panel's window is minimised or hidden
+    this.onBattery = false;
   }
 
   // ---------------------------------------------------------------- helpers
@@ -172,7 +214,8 @@ export class Controller extends EventTarget {
   _updateTimers() {
     clearInterval(this._pollTimer);
     this._pollTimer = null;
-    if (this.cfg.capture.auto_follow && this.hasBoard && !this.engineStopped && this.pageAvailable) {
+    const resting = this.hidden && this.cfg.engine.power_saver;
+    if (this.cfg.capture.auto_follow && this.hasBoard && !this.engineStopped && this.pageAvailable && !resting) {
       const every = this.domTracking ? Math.max(DOM_POLL_MS, this.cfg.capture.poll_ms) : this.cfg.capture.poll_ms;
       this._pollTimer = setInterval(() => this._scan("poll"), every);
     }
@@ -417,6 +460,12 @@ export class Controller extends EventTarget {
         this.lastMove = match.moves[match.moves.length - 1];
         this._learnFromMoves(previous, match, extracted);
       }
+      try {
+        if (match.resynced) this._archiveRecord();
+        else if (moved) this._recordMoves(previous, match.moves);
+      } catch (error) {
+        console.error("Move feedback failed", error);
+      }
       if (!match.resynced && !match.conflicts.length && match.score >= 0.95) this._repairLibrary(match.board, extracted);
       if (moved) this._playSound(this._isMyTurn() ? "opponent_move" : "my_move");
       else if (match.resynced) this.lastMove = null;
@@ -487,6 +536,7 @@ export class Controller extends EventTarget {
     this.lastMove = null;
     this.analysisFen = "";
     this._conflictStreak = 0;
+    this._archiveRecord();
     this.cfg.board.side_to_move = colorName(board.turn);
     if (result) this._learnAuto(extracted, result);
     else this._repairLibrary(board, extracted);
@@ -755,6 +805,11 @@ export class Controller extends EventTarget {
     this.tracker.reset();
     this.engine.stop();
     this._conflictStreak = 0;
+    this._archiveRecord();
+    this._opening = null;
+    this._openingFen = "";
+    this._barValue = null;
+    this._barRequested = "";
     clearTimeout(this._confirmTimer);
     this.updateOverlay();
   }
@@ -1018,6 +1073,8 @@ export class Controller extends EventTarget {
   }
 
   newGame() {
+    this._archiveRecord();
+    this._barValue = null;
     this.board = new Board();
     this.tracker.reset();
     this.lastMove = null;
@@ -1042,6 +1099,8 @@ export class Controller extends EventTarget {
       return error.message;
     }
     if (!board.isValid()) return describeStatus(board.status());
+    this._archiveRecord();
+    this._barValue = null;
     this.board = board;
     this.tracker.reset();
     for (const [letter, bit] of Object.entries({ K: 1, Q: 2, k: 4, q: 8 })) {
@@ -1065,9 +1124,12 @@ export class Controller extends EventTarget {
   // ---------------------------------------------------------------- analysis
   _searchLines() {
     const o = this.cfg.overlay;
-    if (o.arrows <= 1 && !o.candidates) return 1;
+    // The tactic hint compares the best two moves.
+    const tactic = o.hint_mode === "tactic";
+    if (o.arrows <= 1 && !o.candidates && !tactic) return 1;
     let lines = Math.max(this.cfg.engine.multipv, o.arrows);
     if (o.candidates) lines = Math.max(lines, o.candidates);
+    if (tactic) lines = Math.max(lines, 2);
     return lines;
   }
 
@@ -1103,8 +1165,12 @@ export class Controller extends EventTarget {
       this.analysisPaused = true;
       this.bestInfo = {};
       let footer;
-      if (this.cfg.engine.ponder) {
-        this.engine.ponder(this.board.fen(), this._limits());
+      const saving = this._powerSaving();
+      if (this.cfg.engine.ponder && saving) {
+        this.engine.stop();
+        footer = `Waiting for your turn. Power saver: not thinking ahead ${saving}.`;
+      } else if (this.cfg.engine.ponder) {
+        this.engine.ponder(this.board, this._limits());
         footer = "Waiting for your turn. Thinking ahead about their likely replies.";
       } else {
         this.engine.stop();
@@ -1123,8 +1189,8 @@ export class Controller extends EventTarget {
     this._setStatus("Thinking", "", "Analysing the position…");
     this.updateOverlay();
     this._touch();
-    const fen = this.analysisFen;
-    this.engine.analyze(fen, this._limits(), {
+    this.engine.analyze(this.board, this._limits(), {
+      avoidRepetition: this.cfg.engine.avoid_repetition && this._isMyTurn(),
       onInfo: (info) => this._engineInfo(info),
       onDone: (result) => this._engineFinished(result),
       onError: (message) => this._engineFailed(message),
@@ -1137,6 +1203,7 @@ export class Controller extends EventTarget {
 
   _engineInfo(info) {
     if (!this.board || this.engineStopped || this._stale(info)) return;
+    this._storePayload(info);
     this.bestInfo = info;
     this.thinking = true;
     this.analysisPaused = false;
@@ -1146,6 +1213,7 @@ export class Controller extends EventTarget {
 
   _engineFinished(result) {
     if (!this.board || this.engineStopped || this._stale(result)) return;
+    this._storePayload(result);
     this.thinking = false;
     this.analysisPaused = false;
     this.engineError = "";
@@ -1154,6 +1222,7 @@ export class Controller extends EventTarget {
     if (move) {
       let detail = `${this.board.san(move)} · ${formatEval(result.score_cp, result.mate)}`;
       if (result.depth) detail += ` · depth ${result.depth}`;
+      if (result.avoided_repetition) detail += " · avoids a repetition draw";
       this._setStatus("Ready", "ok", detail);
       const fen = this.board.fen();
       if (this._isMyTurn() && fen !== this.bestSoundFen) {
@@ -1175,6 +1244,340 @@ export class Controller extends EventTarget {
     this._setStatus("Engine error", "warn", message);
     this.updateOverlay();
     this._touch();
+  }
+
+  // ---------------------------------------------------------------- game record / feedback
+  _userColour() {
+    return this.cfg.board.user_color === "white" ? WHITE : BLACK;
+  }
+
+  _quickReady() {
+    return !!this.quick && this.quick.available();
+  }
+
+  /** "while the panel is hidden", "on battery", or "" when not saving. */
+  _powerSaving() {
+    if (!this.cfg.engine.power_saver) return "";
+    if (this.hidden) return "while the panel is hidden";
+    if (this.onBattery) return "on battery";
+    return "";
+  }
+
+  /** Keep the deepest evaluation seen for each position. */
+  _storeEval(key, ev) {
+    if (!key || !ev) return;
+    const old = this._evals.get(key);
+    if (old && (old.depth || 0) > (ev.depth || 0)) return;
+    this._evals.set(key, ev);
+    if (this._evals.size > 6000) {
+      let drop = 1500;
+      for (const stale of this._evals.keys()) {
+        this._evals.delete(stale);
+        if (--drop <= 0) break;
+      }
+    }
+  }
+
+  /** Remember the main engine's score for the position it searched. */
+  _storePayload(payload) {
+    if (!payload || (!payload.final && (payload.depth || 0) < 10)) return;
+    const fen = String(payload.fen || this.analysisFen || "");
+    if (!fen) return;
+    const ev = evalFromPayload(payload);
+    if (ev) this._storeEval(evalKeyFen(fen), ev);
+  }
+
+  /** The stored eval for ``board`` (null if none). */
+  evalFor(board) {
+    return this._evals.get(evalKey(board)) || null;
+  }
+
+  _quickEvaluated(key, ev) {
+    this._storeEval(key, ev);
+    this._tryFeedback();
+    if (this.board && key === evalKey(this.board)) this.updateOverlay();
+    this.dispatchEvent(new CustomEvent("evaluated", { detail: { key } }));
+  }
+
+  /** Put the game being recorded aside (for Review game) and forget the
+   * feedback that belonged to it. */
+  _archiveRecord() {
+    const record = this._record;
+    if (record && record.length >= 2) this._lastRecord = record;
+    this._record = null;
+    this._grades = new Map();
+    this._feedbackPending = [];
+    this._clearFeedback();
+  }
+
+  _clearFeedback() {
+    this._feedbackNote = { text: "", color: null };
+    this._badge = null;
+  }
+
+  /** Add the moves just seen to the game record and queue them for feedback. */
+  _recordMoves(previous, moves) {
+    let record = this._record;
+    if (!record || record.endKey() !== positionKey(previous)) {
+      this._archiveRecord();
+      record = this._record = new GameRecord(previous);
+    }
+    const first = record.length;
+    for (const move of moves) {
+      if (!record.push(move)) {
+        // The move does not continue the recorded game: start again here.
+        this._archiveRecord();
+        if (this.board) this._record = new GameRecord(this.board);
+        return;
+      }
+    }
+    this._clearFeedback();
+    const mode = this.cfg.overlay.move_feedback;
+    if (mode === "off") {
+      this._feedbackPending = [];
+      return;
+    }
+    const mine = this._userColour();
+    // Only the newest few moves are worth a badge.
+    this._feedbackPending = this._feedbackPending.filter((p) => p >= record.length - 3);
+    for (let ply = first; ply < record.length; ply++) {
+      const colour = ply % 2 === 0 ? record.start.turn : !record.start.turn;
+      if (mode === "both" || colour === mine) this._feedbackPending.push(ply);
+    }
+    this._tryFeedback();
+  }
+
+  /** Grade the moves waiting for feedback whose evaluations are in, and ask
+   * the quick evaluator for the ones that are missing. */
+  _tryFeedback() {
+    const record = this._record;
+    if (!record || !this._feedbackPending.length) return;
+    const boards = record.boards();
+    const last = record.length - 1;
+    const waiting = [];
+    for (const ply of this._feedbackPending) {
+      if (ply > last || this._grades.has(ply)) continue;
+      const before = boards[ply];
+      const after = boards[ply + 1];
+      const evBefore = this._evals.get(evalKey(before));
+      if (!evBefore) {
+        if (this._quickReady()) {
+          this.quick.request(before, QUICK_FEEDBACK);
+          waiting.push(ply);
+        }
+        continue;
+      }
+      const grade = gradeMove(before, record.moves[ply], ply, evBefore, this._evals.get(evalKey(after)) || null);
+      if (!grade) {
+        if (this._quickReady()) {
+          this.quick.request(after, QUICK_FEEDBACK);
+          waiting.push(ply);
+        }
+        continue;
+      }
+      this._grades.set(ply, grade);
+      if (ply === last) this._showGrade(grade);
+    }
+    this._feedbackPending = waiting;
+  }
+
+  _showGrade(grade) {
+    if (this.cfg.overlay.move_feedback === "off") return;
+    let square;
+    try {
+      square = Move.fromUci(grade.move).to;
+    } catch {
+      return;
+    }
+    const color = COLOURS[grade.grade] || "#81B64C";
+    this._badge = { square, symbol: SYMBOLS[grade.grade] || "", color };
+    let text = `${grade.san} · ${grade.label}`;
+    if (grade.bad && grade.bestSan) text += ` — ${grade.bestSan} was best`;
+    this._feedbackNote = { text, color };
+    if (grade.colour === this._userColour() && (grade.grade === MISTAKE || grade.grade === BLUNDER)) this._playSound("mistake");
+    this.updateOverlay();
+    this._touch();
+  }
+
+  /** The latest move grade, for the panel (null if none). */
+  lastGrade() {
+    if (!this._record || !this._record.length) return null;
+    return this._grades.get(this._record.length - 1) || null;
+  }
+
+  _updateOpening() {
+    const board = this.board;
+    if (!board) {
+      this._opening = null;
+      this._openingFen = "";
+      return;
+    }
+    const fen = board.boardFen();
+    if (fen === this._openingFen) return;
+    this._openingFen = fen;
+    if (fen === STARTING_BOARD_FEN) {
+      this._opening = null;
+      return;
+    }
+    const hit = OPENINGS.lookup(board);
+    if (hit) this._opening = hit;
+  }
+
+  /** "B90 Sicilian Defense: Najdorf Variation", or "" when unknown. */
+  openingText() {
+    this._updateOpening();
+    return this._opening ? `${this._opening.eco} ${this._opening.name}` : "";
+  }
+
+  _overlayNote() {
+    const { text, color } = this._feedbackNote;
+    if (text) return { text, color };
+    if (this.cfg.overlay.show_opening && this._opening) return { text: `${this._opening.eco} ${this._opening.name}`, color: OPENING_COLOUR };
+    return null;
+  }
+
+  /** { white: White's winning chance, text } for the eval bar, or null. */
+  _barReading() {
+    const board = this.board;
+    if (!board) return null;
+    const done = finalWinPercent(board);
+    if (done !== null) return { white: done, text: done >= 100 ? "1-0" : done <= 0 ? "0-1" : "½" };
+    const key = evalKey(board);
+    const info = this.bestInfo || {};
+    let cp = null;
+    let mate = null;
+    let found = false;
+    if (
+      evalKeyFen(info.fen || this.analysisFen || "") === key &&
+      (info.depth || 0) >= 6 &&
+      (info.score_cp !== null && info.score_cp !== undefined || info.mate !== null && info.mate !== undefined)
+    ) {
+      cp = info.score_cp ?? null;
+      mate = info.mate ?? null;
+      found = true;
+    } else {
+      const ev = this._evals.get(key);
+      if (ev) {
+        cp = ev.cp;
+        mate = ev.mate;
+        found = true;
+      }
+    }
+    if (!found) {
+      if (!this.thinking && !this.hidden && this._barRequested !== key && this._quickReady()) {
+        this._barRequested = key;
+        this.quick.request(board, QUICK_FEEDBACK);
+      }
+      return null;
+    }
+    let text;
+    if (mate !== null && mate !== undefined) text = `M${Math.abs(Math.trunc(mate))}`;
+    else if (cp !== null && cp !== undefined) text = (Math.abs(Math.trunc(cp)) / 100).toFixed(1);
+    else return null;
+    return { white: winPercent(cp, mate), text };
+  }
+
+  /** Eval bar, move badge and the opening / move-grade line. */
+  _extras(model) {
+    this._updateOpening();
+    const showBar = !!(this.cfg.overlay.eval_bar && this.board && !this.engineStopped);
+    if (showBar) {
+      const reading = this._barReading();
+      if (reading) this._barValue = reading;
+    }
+    if (showBar && this._barValue) model.evalBar = { ...this._barValue };
+    else model.evalBar = showBar ? { white: null, text: "" } : null;
+    model.badge = this.cfg.overlay.move_feedback !== "off" && this._badge ? { ...this._badge } : null;
+    model.note = this._overlayNote();
+  }
+
+  _hinting() {
+    return (this.cfg.overlay.hint_mode === "piece" || this.cfg.overlay.hint_mode === "tactic") && this._isMyTurn();
+  }
+
+  /** A nudge that says whether the position has a tactic, not the move. */
+  _tacticHint(info) {
+    const board = this.board;
+    const sign = board.turn === WHITE ? 1 : -1;
+    const lines = (info.lines && info.lines.length ? info.lines : [info]).filter((line) => line.best_move);
+    const value = (line) => {
+      if (line.mate !== null && line.mate !== undefined) {
+        const m = Math.trunc(line.mate) * sign;
+        return m > 0 ? 100000 - m : -100000 - m;
+      }
+      return line.score_cp === null || line.score_cp === undefined ? 0 : Math.trunc(line.score_cp) * sign;
+    };
+    if (!lines.length) return "Find the best move";
+    const mate = lines[0].mate;
+    if (mate !== null && mate !== undefined && mate * sign > 0) {
+      const n = Math.abs(Math.trunc(mate));
+      return n === 1 ? "There's mate in one" : `Mate in ${n}: look for forcing moves`;
+    }
+    if (board.legalMoves().length === 1) return "Only one legal move";
+    if (lines.length < 2) return "Find the best move";
+    const best = value(lines[0]);
+    const second = value(lines[1]);
+    if (best - second >= 150) return best >= -50 ? "There's a tactic here: one move stands out" : "Careful: only one move holds";
+    return "No tactic: play a solid move";
+  }
+
+  /** Off -> highlight the piece -> say whether there's a tactic -> off. */
+  cycleHintMode() {
+    const o = this.cfg.overlay;
+    const before = this._searchLines();
+    const modes = ["off", "piece", "tactic"];
+    const at = modes.indexOf(o.hint_mode);
+    o.hint_mode = at >= 0 ? modes[(at + 1) % modes.length] : "piece";
+    this._saveConfig();
+    this.footer = HINT_MODE_FOOTERS[o.hint_mode] || "";
+    if (this.board && this._searchLines() !== before) this._beginAnalysis();
+    else this.updateOverlay();
+    this._touch();
+  }
+
+  /** The record to review: the game being watched, or the last one. */
+  reviewRecord() {
+    if (this._record && this._record.length >= 1) return this._record;
+    return this._lastRecord && this._lastRecord.length ? this._lastRecord : null;
+  }
+
+  /** Grades already worked out for ``record`` (only for the live game). */
+  knownGrades(record) {
+    return record === this._record ? new Map(this._grades) : new Map();
+  }
+
+  /** The panel changed ``path`` in the settings. */
+  settingChanged(path) {
+    this._barRequested = "";
+    if (path === "overlay.move_feedback" && this.cfg.overlay.move_feedback === "off") {
+      this._feedbackPending = [];
+      this._clearFeedback();
+    }
+    if (path === "overlay.eval_bar") this._barValue = null;
+  }
+
+  /** The panel's window was minimised or shown again. With the power saver
+   * on, nothing is read or pondered while nobody can see the board. */
+  setHidden(hidden) {
+    hidden = !!hidden;
+    if (hidden === this.hidden) return;
+    this.hidden = hidden;
+    this._updateTimers();
+    if (hidden) {
+      if (this.cfg.engine.power_saver && this.board && this.analysisPaused) this._beginAnalysis();
+      this._touch();
+      return;
+    }
+    if (this.cfg.capture.auto_follow && this.hasBoard && !this.engineStopped && this.pageAvailable) this._scan("force");
+    else if (this.board && this.analysisPaused) this._beginAnalysis();
+    this._touch();
+  }
+
+  setOnBattery(onBattery) {
+    onBattery = !!onBattery;
+    if (onBattery === this.onBattery) return;
+    this.onBattery = onBattery;
+    if (this.cfg.engine.power_saver && this.board && this.analysisPaused && !this.hidden) this._beginAnalysis();
   }
 
   // ---------------------------------------------------------------- overlay
@@ -1233,7 +1636,13 @@ export class Controller extends EventTarget {
       candidates: [],
       turn: this.board ? colorName(this.board.turn) : null,
       key: "",
+      hint: null,
+      hintMode: o.hint_mode,
+      evalBar: null,
+      badge: null,
+      note: null,
     };
+    this._extras(model);
     const message = (label, headline, meta = "", candidates = []) => {
       model.hud = { label, headline, eval: "", meta, muted: true, alternatives: [] };
       model.candidates = candidates;
@@ -1267,12 +1676,25 @@ export class Controller extends EventTarget {
     if (this.thinking || !info.final) {
       // Never draw a half-finished search as the suggestion.
       const progress = info.best_move ? this._engineMeta(info) : "Stockfish";
-      message("THINKING", "Thinking…", progress, this._candidateMoves(info, [], o.candidates));
+      message("THINKING", "Thinking…", progress, this._hinting() ? [] : this._candidateMoves(info, [], o.candidates));
       return model;
     }
     const move = this.bestMove();
     if (!move) {
       message("NO MOVE", "No legal move found");
+      return model;
+    }
+    if (mine && this._hinting()) {
+      const meta = `${this._engineMeta(info)}   ${rightsText}`;
+      let headline;
+      if (o.hint_mode === "piece") {
+        headline = `Move your ${PIECE_NAMES[codeType(board.pieceAt(move.from) || 0)] || "piece"}`;
+        model.hint = { square: move.from };
+      } else {
+        headline = this._tacticHint(info);
+      }
+      model.hud = { label: "HINT", headline, eval: "", meta, muted: false, hint: true, alternatives: [] };
+      model.key = `${board.epd()}|hint-${o.hint_mode}`;
       return model;
     }
     const seen = new Set([move.uci()]);
@@ -1325,6 +1747,8 @@ export class Controller extends EventTarget {
   dispose() {
     clearInterval(this._pollTimer);
     clearTimeout(this._confirmTimer);
+    this._unsubscribeQuick?.();
+    this.quick?.terminate();
     this.engine.terminate();
   }
 }

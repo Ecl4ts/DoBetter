@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections import Counter
 from typing import Callable, Optional
 
 import chess
@@ -158,6 +159,22 @@ def evaluate(board: chess.Board) -> int:
     return score if board.turn == chess.WHITE else -score
 
 
+def history_keys(board: chess.Board) -> list[tuple]:
+    """Positions since the last capture, pawn move or lost castling right.
+
+    Only these can come up again, so they are all a repetition can match.
+    The last key is ``board`` itself.
+    """
+    replay = board.root()
+    keys = [replay._transposition_key()]
+    for move in board.move_stack:
+        if replay.is_irreversible(move):
+            keys.clear()
+        replay.push(move)
+        keys.append(replay._transposition_key())
+    return keys
+
+
 class Searcher:
     def __init__(
         self,
@@ -167,8 +184,16 @@ class Searcher:
         cancel_event: threading.Event,
         info_cb: Optional[Callable[[dict], None]] = None,
         multipv: int = 1,
+        contempt: int = 0,
     ) -> None:
         self.board = board
+        # A repetition is scored as a draw. With contempt, the side being
+        # advised counts that draw as this many centipawns worse, so it
+        # plays on unless every other move is worse than that.
+        self.contempt = max(0, int(contempt))
+        self.root_turn = board.turn
+        # Positions already reached in the game, plus the current search path.
+        self.seen: Counter = Counter(history_keys(board))
         self.max_depth = max(1, max_depth)
         self.multipv = max(1, int(multipv))
         self.deadline = time.monotonic() + max(0.1, time_ms / 1000.0) if time_ms > 0 else None
@@ -257,14 +282,16 @@ class Searcher:
         self.nodes += 1
         if self.nodes % 1024 == 0:
             self._check()
-        # can_claim_draw() replays the whole move stack; this cheaper test is
-        # what engines use in search (a single repetition is treated as a draw).
-        if ply > 0 and (board.halfmove_clock >= 100 or board.is_repetition(2)):
+        if ply > 0 and board.halfmove_clock >= 100:
             return 0
+        key = board._transposition_key()
+        # Back to a position from the game or this line: a draw, as in other
+        # engines (a single repetition counts inside the search).
+        if ply > 0 and self.seen[key]:
+            return self._draw_score(board)
         if depth <= 0:
             return self.quiescence(board, alpha, beta, ply)
 
-        key = board._transposition_key()
         tt_move = None
         entry = self.tt.get(key)
         if entry is not None:
@@ -286,6 +313,25 @@ class Searcher:
         best = -INF
         best_move: Optional[chess.Move] = None
         original_alpha = alpha
+        self.seen[key] += 1
+        try:
+            best, best_move, alpha = self._search_moves(board, moves, depth, alpha, beta, ply, best, best_move)
+        finally:
+            self.seen[key] -= 1
+
+        flag = 0
+        if best <= original_alpha:
+            flag = 2  # upper bound
+        elif best >= beta:
+            flag = 1  # lower bound
+        self.tt[key] = (depth, self._tt_store_score(best, ply), flag, best_move)
+        return best
+
+    def _draw_score(self, board: chess.Board) -> int:
+        # From the side to move: a draw costs the advised side the contempt.
+        return -self.contempt if board.turn == self.root_turn else self.contempt
+
+    def _search_moves(self, board, moves, depth, alpha, beta, ply, best, best_move):
         for move in moves:
             board.push(move)
             score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
@@ -304,17 +350,13 @@ class Searcher:
                 hist_key = (move.from_square, move.to_square)
                 self.history[hist_key] = self.history.get(hist_key, 0) + depth * depth
                 break
-
-        flag = 0
-        if best <= original_alpha:
-            flag = 2  # upper bound
-        elif best >= beta:
-            flag = 1  # lower bound
-        self.tt[key] = (depth, self._tt_store_score(best, ply), flag, best_move)
-        return best
+        return best, best_move, alpha
 
     def _line(self, move: chess.Move, score: int, depth: int, rank: int) -> dict:
-        # Search score is from the side to move.
+        # Search score is from the side to move. A line that ends in a
+        # repetition scores exactly -contempt; show it as the draw it is.
+        if self.contempt and score == -self.contempt:
+            score = 0
         root_white = score if self.board.turn == chess.WHITE else -score
         if abs(score) > MATE_THRESHOLD:
             plies = MATE - abs(score)
@@ -414,9 +456,15 @@ def analyze(
     cancel_event: threading.Event,
     info_cb: Optional[Callable[[dict], None]] = None,
     multipv: int = 1,
+    game: Optional[chess.Board] = None,
+    contempt: int = 0,
 ) -> dict:
+    """Search ``fen``. ``game`` is the same position with the moves that led
+    to it, so repetitions of earlier positions are seen."""
     board = chess.Board(fen)
-    searcher = Searcher(board, max_depth, time_ms, cancel_event, info_cb, multipv)
+    if game is not None and game._transposition_key() == board._transposition_key():
+        board = game.copy()
+    searcher = Searcher(board, max_depth, time_ms, cancel_event, info_cb, multipv, contempt)
     try:
         return searcher.search()
     except SearchTimeout:

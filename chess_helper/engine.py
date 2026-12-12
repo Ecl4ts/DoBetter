@@ -12,21 +12,81 @@ import tarfile
 import threading
 import time
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 import chess
 import chess.engine
 from PySide6.QtCore import QObject, Signal
 
-from . import builtin_engine
+from . import builtin_engine, engine_speed, opening_cache
 from .config import APP_VERSION, EngineConfig, appdata_dir, resource_path
+from .position import game_over
 
 log = logging.getLogger(__name__)
 
 USER_AGENT = f"DoBetter/{APP_VERSION}"
 _MIN_EXE_SIZE = 100_000
+
+# Avoiding repetition draws (EngineConfig.avoid_repetition). A best line
+# scored within REPETITION_DRAW_CP of level that comes back to a position
+# already seen is a repetition draw. Another move is recommended instead
+# unless it is more than REPETITION_MARGIN_CP worse for the side to move.
+REPETITION_DRAW_CP = 10
+REPETITION_MARGIN_CP = 100
+
+Position = Union[str, chess.Board]
+
+
+def _as_board(position: Position) -> chess.Board:
+    """A private copy; a Board keeps its moves so repetitions are seen."""
+    if isinstance(position, chess.Board):
+        return position.copy()
+    return chess.Board(position)
+
+
+def _history_repeats(board: chess.Board) -> bool:
+    """Whether a position since the last irreversible move came up twice.
+
+    Only then can the next moves make a threefold repetition, so only then
+    does an answer worked out without the game's history go wrong.
+    """
+    return any(n >= 2 for n in Counter(builtin_engine.history_keys(board)).values())
+
+
+def _mover_score(line: dict, turn: chess.Color) -> int:
+    """A line's score in centipawns for the side to move (mates are huge)."""
+    sign = 1 if turn == chess.WHITE else -1
+    mate = line.get("mate")
+    if mate is not None:
+        return 100_000 if mate * sign > 0 else -100_000
+    return int(line.get("score_cp") or 0) * sign
+
+
+def drawn_by_repetition(board: chess.Board, line: dict) -> bool:
+    """Whether ``line`` is a repetition draw: scored about level, and its moves
+    come back to a position already seen in the game or earlier in the line."""
+    if line.get("mate") is not None or line.get("score_cp") is None:
+        return False
+    if abs(int(line["score_cp"])) > REPETITION_DRAW_CP:
+        return False
+    replay = board.copy()
+    seen = set(builtin_engine.history_keys(replay))
+    for uci in line.get("pv") or []:
+        try:
+            move = chess.Move.from_uci(uci)
+        except ValueError:
+            return False
+        if not replay.is_legal(move):
+            return False
+        replay.push(move)
+        key = replay._transposition_key()
+        if key in seen:
+            return True
+        seen.add(key)
+    return False
 
 
 def _looks_like_stockfish(path: Path) -> bool:
@@ -385,11 +445,45 @@ def _extract(archive: Path, name: str, into: Path) -> None:
         raise RuntimeError(f"The archive is damaged ({exc}).") from exc
 
 
+def syzygy_folder(path: str) -> str:
+    """The SyzygyPath value for a configured folder: "" when unset or
+    missing (Stockfish's own default for "no tablebases" is "<empty>")."""
+    path = (path or "").strip()
+    if not path:
+        return "<empty>"
+    import os
+
+    folders = [p for p in path.split(os.pathsep) if p.strip() and os.path.isdir(p.strip())]
+    return os.pathsep.join(p.strip() for p in folders) if folders else "<empty>"
+
+
+def tablebase_count(path: str) -> int:
+    """Number of Syzygy WDL files (*.rtbw) in the configured folder(s)."""
+    import os
+
+    total = 0
+    for folder in (path or "").split(os.pathsep):
+        folder = folder.strip()
+        if not folder or not os.path.isdir(folder):
+            continue
+        try:
+            total += sum(1 for name in os.listdir(folder) if name.lower().endswith(".rtbw"))
+        except OSError:
+            pass
+    return total
+
+
 def _popen_args() -> dict:
     if sys.platform == "win32":
-        # Stockfish is a console program; without this a windowed build would
-        # flash a console window every time the engine starts.
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+        # Stockfish is a console program; without CREATE_NO_WINDOW a windowed
+        # build would flash a console window every time the engine starts.
+        # Below-normal priority: a search uses every core it is given, and at
+        # normal priority it starves the browser, so a dragged piece stutters
+        # instead of following the mouse. Programs at normal priority now go
+        # first; Stockfish still gets all the CPU time they leave idle.
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        return {"creationflags": flags}
     return {}
 
 
@@ -406,8 +500,17 @@ class EngineBridge(QObject):
     finished = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        openings: Optional[opening_cache.OpeningCache] = None,
+        speed: Optional[engine_speed.SpeedModel] = None,
+    ) -> None:
         super().__init__(parent)
+        # Remembered opening answers, and how fast each depth finishes here.
+        self.openings = openings if openings is not None else opening_cache.shared()
+        self.speed = speed if speed is not None else engine_speed.shared()
+        threading.Thread(target=self._preload, name="engine-preload", daemon=True).start()
         self._generation = 0
         self._cancel = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -432,6 +535,23 @@ class EngineBridge(QObject):
     def last_engine(self) -> str:
         return self._last_engine
 
+    def _preload(self) -> None:
+        for store in (self.openings, self.speed):
+            try:
+                store.preload()
+            except Exception:
+                log.exception("Could not load %s", type(store).__name__)
+
+    def _save_stores(self, force: bool = False) -> None:
+        for store in (self.openings, self.speed):
+            try:
+                if force:
+                    store.save()
+                else:
+                    store.save_if_due()
+            except Exception:
+                log.exception("Could not save %s", type(store).__name__)
+
     def stop(self) -> None:
         self._generation += 1
         self._cancel.set()
@@ -443,9 +563,13 @@ class EngineBridge(QObject):
             except Exception:
                 pass
 
-    def analyze(self, fen: str, cfg: EngineConfig) -> None:
+    def analyze(self, position: Position, cfg: EngineConfig, avoid_repetition: bool = False) -> None:
+        """Analyse ``position``: a FEN, or a Board with the moves that led to it
+        (so repetitions count). With ``avoid_repetition``, a move that plays on
+        is recommended over a repetition draw unless it is clearly worse."""
         if self._closed:
             return
+        board = _as_board(position)
         self.stop()
         self._cancel = threading.Event()
         gen = self._generation
@@ -456,16 +580,16 @@ class EngineBridge(QObject):
         limits = EngineConfig(**vars(cfg))
         self._thread = threading.Thread(
             target=self._run,
-            args=(gen, cancel, fen, limits, path, kind),
+            args=(gen, cancel, board, limits, path, kind, avoid_repetition),
             name="engine-analysis",
             daemon=True,
         )
         self._thread.start()
 
-    def ponder(self, fen: str, cfg: EngineConfig) -> None:
+    def ponder(self, position: Position, cfg: EngineConfig) -> None:
         """Think on the opponent's turn without reporting anything.
 
-        ``fen`` is the position with the opponent to move. Their most likely
+        ``position`` (a FEN, or a Board with its moves) has the opponent to move. Their most likely
         replies are analysed with the normal limits and cached, so the next
         ``analyze`` of the position they actually reach can answer at once.
         Any ``analyze`` or ``stop`` call interrupts it.
@@ -476,7 +600,8 @@ class EngineBridge(QObject):
         if not path:
             self.stop()
             return
-        job = (fen, (path, self._limits_key(cfg), cfg.multipv, cfg.threads, cfg.hash_mb))
+        board = _as_board(position)
+        job = (board.fen(), (path, self._limits_key(cfg), cfg.multipv, cfg.threads, cfg.hash_mb))
         if self._ponder_job == (self._generation, *job):
             # Same position rescanned: keep the search (or its results) going.
             return
@@ -488,7 +613,7 @@ class EngineBridge(QObject):
         limits = EngineConfig(**vars(cfg))
         self._thread = threading.Thread(
             target=self._run_ponder,
-            args=(gen, cancel, fen, limits, path),
+            args=(gen, cancel, board, limits, path),
             name="engine-ponder",
             daemon=True,
         )
@@ -508,14 +633,24 @@ class EngineBridge(QObject):
                 self._engine_lock.release()
         else:
             self._close_engine()
+        self._save_stores(force=True)
 
     def _active(self, gen: int, cancel: threading.Event) -> bool:
         return gen == self._generation and not cancel.is_set() and not self._closed
 
-    def _run(self, gen: int, cancel: threading.Event, fen: str, cfg: EngineConfig, path: str, kind: str) -> None:
+    def _run(
+        self,
+        gen: int,
+        cancel: threading.Event,
+        board: chess.Board,
+        cfg: EngineConfig,
+        path: str,
+        kind: str,
+        avoid: bool = False,
+    ) -> None:
         if kind == "stockfish":
             try:
-                self._run_stockfish(gen, cancel, fen, cfg, path)
+                self._run_stockfish(gen, cancel, board, cfg, path, avoid)
                 return
             except Exception as exc:
                 log.warning("Stockfish analysis failed: %s", exc)
@@ -523,7 +658,7 @@ class EngineBridge(QObject):
                     return
                 self.failed.emit(f"Stockfish failed ({exc or type(exc).__name__}). Using the built-in engine.")
         try:
-            self._run_builtin(gen, cancel, fen, cfg)
+            self._run_builtin(gen, cancel, board, cfg, avoid)
         except Exception as exc:
             log.exception("Built-in analysis failed")
             if self._active(gen, cancel):
@@ -556,40 +691,65 @@ class EngineBridge(QObject):
             wanted["Threads"] = max(options["Threads"].min or 1, min(options["Threads"].max or 1, cfg.threads))
         if "Hash" in options:
             wanted["Hash"] = max(options["Hash"].min or 1, min(options["Hash"].max or 1, cfg.hash_mb))
+        if "SyzygyPath" in options:
+            folder = syzygy_folder(getattr(cfg, "syzygy_path", ""))
+            if folder == "<empty>":
+                folder = options["SyzygyPath"].default or "<empty>"
+            # Leave the option alone until tablebases are set up once.
+            if folder != (options["SyzygyPath"].default or "<empty>") or "SyzygyPath" in self._engine_options:
+                wanted["SyzygyPath"] = folder
         changed = {k: v for k, v in wanted.items() if self._engine_options.get(k) != v}
         if changed:
             self._engine.configure(changed)
             self._engine_options.update(changed)
         return self._engine
 
-    def _run_stockfish(self, gen: int, cancel: threading.Event, fen: str, cfg: EngineConfig, path: str) -> None:
-        board = chess.Board(fen)
+    def _run_stockfish(
+        self,
+        gen: int,
+        cancel: threading.Event,
+        board: chess.Board,
+        cfg: EngineConfig,
+        path: str,
+        avoid: bool = False,
+    ) -> None:
+        fen = board.fen()
         limit = chess.engine.Limit(
             depth=max(1, cfg.depth),
             time=max(0.1, cfg.movetime_ms / 1000.0),
         )
         multipv = max(1, min(cfg.multipv, board.legal_moves.count() or 1))
+        # Remembered answers were worked out without this game's moves, which
+        # only matters once a position has come up twice.
+        remember = cfg.opening_cache and not _history_repeats(board)
+        if remember and self._answer_from_openings(gen, cancel, board, fen, cfg, multipv, avoid):
+            return
         lines: dict[int, dict] = {}
+        # Seconds at which line 1 finished each depth, to learn this PC's speed.
+        depth_times: dict[int, float] = {}
+        warm_start = False
+        pondered = False  # answered by the search made on their turn
+        avoided = False
         last_emit = 0.0
         with self._engine_lock:
             if not self._active(gen, cancel):
                 return
             hit = self._take_pondered(board, cfg, multipv)
             if hit is not None:
+                warm_start = True
                 payload = self._payload(hit["lines"], fen)
                 if payload and hit["complete"]:
                     # Already searched to the full limits on their turn.
-                    self._last_pv = (fen, list(payload.get("pv") or []))
-                    payload["final"] = True
-                    payload["pondered"] = True
-                    self.finished.emit(payload)
-                    return
-                if payload:
+                    pondered = True
+                    lines = {i: dict(hit["lines"][i]) for i in hit["lines"]}
+                elif payload:
                     # Show the partial result now; the warm hash table makes
                     # the search below catch up quickly.
                     payload["pondered"] = True
                     self.info.emit(payload)
             for attempt in (1, 2):
+                if pondered:
+                    break
                 try:
                     engine = self._ensure_engine(path, cfg)
                     self._last_engine = self._engine_name
@@ -607,6 +767,13 @@ class EngineBridge(QObject):
                                 if info is None:
                                     continue
                                 lines[info["multipv"]] = info
+                                if (
+                                    info["multipv"] == 1
+                                    and raw.get("time") is not None
+                                    and not raw.get("lowerbound")
+                                    and not raw.get("upperbound")
+                                ):
+                                    depth_times[info["depth"]] = float(raw["time"])
                                 now = time.monotonic()
                                 if now - last_emit >= 0.09:
                                     last_emit = now
@@ -623,6 +790,12 @@ class EngineBridge(QObject):
                     if attempt == 2 or not self._active(gen, cancel):
                         raise
                     lines.clear()
+                    depth_times.clear()
+            if avoid and lines and self._active(gen, cancel):
+                other = self._play_on(gen, cancel, board, cfg, path, limit, multipv, lines)
+                if other is not None:
+                    lines = other
+                    avoided = True
             if lines.get(1):
                 self._last_pv = (fen, list(lines[1].get("pv") or []))
         if not self._active(gen, cancel):
@@ -631,7 +804,118 @@ class EngineBridge(QObject):
         if payload is None:
             raise RuntimeError("Stockfish returned no analysis")
         payload["final"] = True
+        if pondered:
+            payload["pondered"] = True
+        if avoided:
+            payload["avoided_repetition"] = True
         self.finished.emit(payload)
+        if pondered:
+            return
+        # The search ran to its limits: remember it and what it cost. A line
+        # picked to dodge a repetition only fits this game, so it is not kept.
+        if remember and not avoided:
+            self.openings.store(
+                board, [lines[i] for i in sorted(lines)], cfg.depth, cfg.movetime_ms, self._engine_name
+            )
+        if not warm_start:
+            # A search continued from a ponder starts with a warm hash table
+            # and would make this PC look faster than it is.
+            if depth_times and max(depth_times) < cfg.depth:
+                # Stopped by the clock part-way through the last depth.
+                depth_times.pop(max(depth_times))
+            self.speed.record("stockfish", depth_times, cfg.threads)
+        self._save_stores()
+
+    def _play_on(
+        self,
+        gen: int,
+        cancel: threading.Event,
+        board: chess.Board,
+        cfg: EngineConfig,
+        path: str,
+        limit: chess.engine.Limit,
+        multipv: int,
+        lines: dict[int, dict],
+    ) -> Optional[dict[int, dict]]:
+        """If the best line is a repetition draw, find a move that plays on.
+
+        Returns lines led by that move (the draw kept as the last line), or
+        None when there is no such move or it is more than
+        REPETITION_MARGIN_CP worse than the draw.
+        """
+        best = lines.get(1)
+        if not best or not drawn_by_repetition(board, best):
+            return None
+        try:
+            drawing = chess.Move.from_uci(best["best_move"])
+        except ValueError:
+            return None
+        seen = set(builtin_engine.history_keys(board))
+        others = []
+        for move in list(board.legal_moves):
+            if move == drawing:
+                continue
+            board.push(move)
+            repeats = board._transposition_key() in seen
+            board.pop()
+            if not repeats:
+                others.append(move)
+        if not others:
+            return None
+        engine = self._ensure_engine(path, cfg)
+        count = max(1, min(multipv, len(others)))
+        found, complete = self._search(engine, board, limit, count, gen, cancel, root_moves=others)
+        if not found or not complete:
+            return None
+        top = found[min(found)]
+        if drawn_by_repetition(board, top):
+            return None  # that one is a repetition draw as well
+        if _mover_score(top, board.turn) < -REPETITION_MARGIN_CP:
+            return None  # playing on is clearly worse than the draw
+        ordered = [found[i] for i in sorted(found)]
+        if multipv > 1:
+            # Still list the draw, last, so it is not a surprise.
+            ordered = ordered[: multipv - 1] + [best]
+        log.info(
+            "Avoiding a repetition draw: %s (%s) instead of %s",
+            top.get("best_move"),
+            top.get("score_cp") if top.get("mate") is None else f"mate {top.get('mate')}",
+            best.get("best_move"),
+        )
+        return {i: dict(line, multipv=i) for i, line in enumerate(ordered, start=1)}
+
+    def _answer_from_openings(
+        self,
+        gen: int,
+        cancel: threading.Event,
+        board: chess.Board,
+        fen: str,
+        cfg: EngineConfig,
+        multipv: int,
+        avoid: bool = False,
+    ) -> bool:
+        """Report a remembered answer for an opening position, if there is one."""
+        try:
+            remembered = self.openings.lookup(board, cfg.depth, cfg.movetime_ms, multipv)
+        except Exception:
+            log.exception("Opening cache lookup failed")
+            return False
+        if not remembered or not self._active(gen, cancel):
+            return False
+        lines = {}
+        for index, line in enumerate(remembered, start=1):
+            lines[index] = dict(line, multipv=index, final=False)
+        if avoid and drawn_by_repetition(board, lines[1]):
+            return False  # search it so a move that plays on can be found
+        payload = self._payload(lines, fen)
+        if payload is None:
+            return False
+        payload["final"] = True
+        payload["cached"] = True
+        self._last_pv = (fen, list(payload.get("pv") or []))
+        self._last_engine = str(payload.get("engine") or self._engine_name)
+        self.finished.emit(payload)
+        return True
 
     # ---- pondering ------------------------------------------------------
     PONDER_REPLIES = 3  # how many opponent replies to prepare, best first
@@ -678,10 +962,11 @@ class EngineBridge(QObject):
         multipv: int,
         gen: int,
         cancel: threading.Event,
+        root_moves: Optional[list[chess.Move]] = None,
     ) -> tuple[dict[int, dict], bool]:
         """Run one silent search. Returns its lines and whether it hit the limit."""
         lines: dict[int, dict] = {}
-        with engine.analysis(board, limit, multipv=multipv) as analysis:
+        with engine.analysis(board, limit, multipv=multipv, root_moves=root_moves) as analysis:
             with self._analysis_lock:
                 self._analysis = analysis
             try:
@@ -701,9 +986,8 @@ class EngineBridge(QObject):
         # never mistaken for one that reached its limit.
         return lines, self._active(gen, cancel)
 
-    def _run_ponder(self, gen: int, cancel: threading.Event, fen: str, cfg: EngineConfig, path: str) -> None:
-        board = chess.Board(fen)
-        if board.is_game_over(claim_draw=True):
+    def _run_ponder(self, gen: int, cancel: threading.Event, board: chess.Board, cfg: EngineConfig, path: str) -> None:
+        if game_over(board):
             return
         limit = chess.engine.Limit(depth=max(1, cfg.depth), time=max(0.1, cfg.movetime_ms / 1000.0))
         with self._engine_lock:
@@ -732,12 +1016,18 @@ class EngineBridge(QObject):
                             if move not in replies:
                                 replies.append(move)
                         continue
-                    child = board.copy(stack=False)
+                    # With the game's moves, so the search sees repetitions.
+                    child = board.copy()
                     child.push(replies[index])
                     index += 1
-                    if child.is_game_over(claim_draw=True):
+                    if game_over(child):
                         continue
                     multipv = max(1, min(cfg.multipv, child.legal_moves.count() or 1))
+                    remember = cfg.opening_cache and not _history_repeats(child)
+                    if remember and self.openings.lookup(
+                        child, cfg.depth, cfg.movetime_ms, multipv
+                    ):
+                        continue  # already remembered: nothing to prepare
                     lines, complete = self._search(engine, child, limit, multipv, gen, cancel)
                     if lines:
                         self._ponder_cache[self._position_key(child)] = {
@@ -745,11 +1035,20 @@ class EngineBridge(QObject):
                             "complete": complete,
                             "limits": self._limits_key(cfg),
                         }
+                        if complete and remember:
+                            self.openings.store(
+                                child,
+                                [lines[i] for i in sorted(lines)],
+                                cfg.depth,
+                                cfg.movetime_ms,
+                                self._engine_name,
+                            )
             except (chess.engine.EngineTerminatedError, chess.engine.EngineError, OSError) as exc:
                 log.info("Pondering stopped: %s", exc)
                 self._close_engine()
             except Exception:
                 log.exception("Pondering failed")
+        self._save_stores()
 
     @staticmethod
     def _parse_info(raw: dict, engine_name: str) -> Optional[dict]:
@@ -773,6 +1072,7 @@ class EngineBridge(QObject):
             "depth": int(raw.get("depth", 0)),
             "seldepth": int(raw.get("seldepth", raw.get("depth", 0))),
             "nodes": int(raw.get("nodes", 0)),
+            "tbhits": int(raw.get("tbhits", 0) or 0),
             "pv": [m.uci() for m in pv],
             "engine": engine_name,
             "final": False,
@@ -790,14 +1090,20 @@ class EngineBridge(QObject):
         return top
 
     # ---- built-in -------------------------------------------------------
-    def _run_builtin(self, gen: int, cancel: threading.Event, fen: str, cfg: EngineConfig) -> None:
+    def _run_builtin(
+        self, gen: int, cancel: threading.Event, board: chess.Board, cfg: EngineConfig, avoid: bool = False
+    ) -> None:
+        fen = board.fen()
         self._last_engine = "Built-in engine"
         last: dict = {}
+        depth_times: dict[int, float] = {}
 
         def callback(info: dict) -> None:
             nonlocal last
             if not self._active(gen, cancel):
                 return
+            if info.get("time") is not None and info.get("depth"):
+                depth_times[int(info["depth"])] = float(info["time"])
             last = dict(info)
             payload = dict(info)
             payload["engine"] = "Built-in engine"
@@ -814,6 +1120,9 @@ class EngineBridge(QObject):
             cancel,
             callback,
             max(1, min(3, cfg.multipv)),
+            game=board,
+            # Counting a draw as this much worse makes it play on instead.
+            contempt=REPETITION_MARGIN_CP if avoid else 0,
         )
         if not self._active(gen, cancel):
             return
@@ -834,3 +1143,5 @@ class EngineBridge(QObject):
         result["final"] = True
         result["fen"] = fen
         self.finished.emit(result)
+        self.speed.record("builtin", depth_times)
+        self._save_stores()

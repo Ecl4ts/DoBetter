@@ -33,6 +33,7 @@
         </div>
         <div id="pv" class="muted small"></div>
         <div id="lines" class="small"></div>
+        <div id="grade-note" class="small" hidden></div>
       </section>
 
       <p id="footer" class="footer"></p>
@@ -46,6 +47,15 @@
         <label class="switch"><input type="checkbox" id="auto-follow" /><span>Auto-follow the game</span></label>
         <label class="switch"><input type="checkbox" id="overlay-on" /><span>Show the move overlay</span></label>
         <button id="engine-toggle" class="wide">Stop engine</button>
+      </section>
+
+      <section class="card">
+        <h2>Game</h2>
+        <p id="opening" class="small opening">Starting position</p>
+        <div class="buttons two">
+          <button id="review-game" title="Accuracy, a graph and every move graded">Review game</button>
+          <button id="hint-mode" title="Off: show the best move · Piece: only the piece to move · Tactic: only say if there's a tactic">Hints: off</button>
+        </div>
       </section>
 
       <section class="card">
@@ -123,6 +133,37 @@
       <div class="buttons two">
         <button id="label-cancel">Cancel</button>
         <button id="label-save" class="primary">Save pieces</button>
+      </div>
+    </dialog>
+
+    <dialog id="review-dialog" class="review">
+      <h2>Game review</h2>
+      <p id="review-opening" class="muted small"></p>
+      <div class="review-sides">
+        <div class="side">
+          <div class="micro" id="review-white-title">WHITE ACCURACY</div>
+          <div class="acc" id="review-white-acc">—</div>
+          <div class="counts" id="review-white-counts"></div>
+        </div>
+        <div class="side">
+          <div class="micro" id="review-black-title">BLACK ACCURACY</div>
+          <div class="acc" id="review-black-acc">—</div>
+          <div class="counts" id="review-black-counts"></div>
+        </div>
+      </div>
+      <canvas id="review-graph" title="White's winning chance after every move. Click to pick a move."></canvas>
+      <p id="review-detail" class="small">Click a move or a point on the graph.</p>
+      <div id="review-table-wrap">
+        <table id="review-moves" class="small">
+          <thead><tr><th></th><th>Move</th><th>Grade</th><th>Better</th><th class="num">Eval</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="review-status"><span id="review-status" class="small muted"></span><progress id="review-progress" hidden></progress></div>
+      <div class="buttons three">
+        <button id="review-copy" title="Copy the game with its evaluations as PGN">Copy PGN</button>
+        <button id="review-save">Download PGN</button>
+        <button id="review-close" class="primary">Close</button>
       </div>
     </dialog>
 

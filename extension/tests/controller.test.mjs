@@ -14,7 +14,7 @@ import { crop } from "../lib/imgproc.js";
 import { Engine } from "../lib/engine.js";
 import { PieceModel, AutoPieceIdentifier } from "../lib/pieceid.js";
 import { TemplateLibrary } from "../lib/vision.js";
-import { Board } from "../lib/chess.js";
+import { Board, Move } from "../lib/chess.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(HERE, "fixtures");
@@ -59,7 +59,12 @@ function fakeEngineWorker() {
       const reply = (line) => setTimeout(() => worker.onmessage?.({ data: line }), 0);
       if (text === "uci") reply("uciok");
       else if (text === "isready") reply("readyok");
-      else if (text.startsWith("position fen ")) fen = text.slice(13);
+      else if (text.startsWith("position fen ")) {
+        const [start, moves] = text.slice(13).split(" moves ");
+        const b = new Board(start);
+        for (const uci of moves ? moves.split(" ") : []) b.push(Move.fromUci(uci));
+        fen = b.fen();
+      }
       else if (text.startsWith("go")) {
         const moves = new Board(fen).legalMoves();
         const best = moves.find((m) => m.uci() === "e7e5") || moves[0];

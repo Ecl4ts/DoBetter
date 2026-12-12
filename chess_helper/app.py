@@ -16,7 +16,7 @@ from PySide6.QtCore import QObject, QRectF, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from .board_locator import canonical_board, detect_board, refine_board_rect, warp_board
+from .board_locator import _grid_score, canonical_board, detect_board, refine_board_rect, warp_board
 from .calibration import (
     BoardSetupDialog,
     PieceLabelDialog,
@@ -33,6 +33,7 @@ from .castling import (
 from .config import (
     APP_NAME,
     APP_VERSION,
+    HINT_MODES,
     HOTKEY_LABELS,
     Config,
     appdata_dir,
@@ -42,6 +43,9 @@ from .config import (
     save_config,
 )
 from .engine import EngineBridge, find_stockfish
+from . import opening_names, review
+from .quick_eval import FEEDBACK as QUICK_FEEDBACK, REVIEW as QUICK_REVIEW, QuickEvaluator
+from .review import GameRecord, eval_from_payload, eval_key, eval_key_fen, grade_move, position_key
 from .hotkeys import HotkeyManager
 from .main_window import FenDialog, MainWindow
 from .overlay import HUD_ROW, OverlayWindow
@@ -52,7 +56,13 @@ from .piece_id import (
     CONFIDENT_BOARD,
     classification_from_auto,
 )
-from .position import build_board_from_classification, describe_status, match_observed_position
+from .position import (
+    build_board_from_classification,
+    describe_status,
+    extend_line,
+    game_over,
+    match_observed_position,
+)
 from .settings_ui import SettingsDialog
 from .theme import apply_theme
 from .update_ui import UpdateManager
@@ -72,10 +82,21 @@ from .vision import (
 from .widgets import format_eval
 from . import sounds
 from .winutil import (
+    board_covered,
+    cursor_pos,
+    is_desktop_window,
+    is_own_window,
+    on_battery,
     physical_screen_rect,
+    primary_button_down,
     raise_no_activate,
+    root_window_at,
     set_app_id,
     set_dpi_awareness,
+    window_alive,
+    window_cloaked,
+    window_minimized,
+    window_rect,
 )
 
 log = logging.getLogger(__name__)
@@ -83,9 +104,16 @@ log = logging.getLogger(__name__)
 # While the board is changing it is polled this often (ms) and read as soon as
 # two consecutive frames agree, instead of waiting a fixed delay.
 MOTION_POLL_MS = 35
-# A board that never stops changing (a drag, an animation loop) is read anyway
-# after this many seconds.
+# A board that never stops changing (an animation loop) is read anyway after
+# this many seconds.
 MAX_MOTION_S = 1.2
+# While the mouse button is held on the board (a piece being dragged) the
+# screen is left alone, for at most this many seconds.
+# How often the board's window is checked (moved, minimised, covered), and
+# how often for a moment after it moved, so the overlay keeps up.
+FOLLOW_IDLE_MS = 400
+FOLLOW_FAST_MS = 60
+MAX_HOLD_PAUSE_S = 10.0
 
 
 class Controller(QObject):
@@ -121,6 +149,9 @@ class Controller(QObject):
         self.auto_pieces = AutoPieceIdentifier()
         self.tracker = CastlingTracker()
         self.board: Optional[chess.Board] = None
+        # self.board plus the moves since the last capture or pawn move, so
+        # repetitions can be seen. Only used while its position matches.
+        self._line: Optional[chess.Board] = None
         self.classification: Optional[Classification] = None
         self.warped_image: Optional[np.ndarray] = None
         self.last_move: Optional[chess.Move] = None
@@ -159,6 +190,10 @@ class Controller(QObject):
         # Previous board read; unchanged squares reuse its features.
         self._last_extracted: Optional[ExtractedBoard] = None
         self._moving_since = 0.0
+        # When the mouse button went down on the board (None = not held), and
+        # whether polling is paused for it.
+        self._held_since: Optional[float] = None
+        self._drag_paused = False
 
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self._poll)
@@ -172,6 +207,43 @@ class Controller(QObject):
         # Position whose "best move ready" sound already played, so a re-analysis
         # of the same position (settings saved, rescan) stays quiet.
         self._best_sound_fen = ""
+
+        # A second, small Stockfish for move feedback, the eval bar on the
+        # opponent's turn and the game review.
+        self.quick = QuickEvaluator(self)
+        self.quick.set_path_hint(cfg.engine.stockfish_path)
+        self.quick.set_syzygy(cfg.engine.syzygy_path)
+        self.quick.evaluated.connect(self._quick_evaluated)
+        # Deepest evaluation seen per position (review.eval_key).
+        self._evals: dict[str, dict] = {}
+        # Moves seen since the board was found, and the previous game.
+        self._record: Optional[GameRecord] = None
+        self._last_record: Optional[GameRecord] = None
+        self._grades: dict = {}
+        self._feedback_pending: list[int] = []
+        self._feedback_note: tuple[str, Optional[str]] = ("", None)
+        self._opening: Optional[tuple[str, str]] = None
+        self._opening_fen = ""
+        self._bar_value: Optional[tuple[float, str]] = None
+        self._bar_requested = ""
+        self._review_dialog = None
+        # The board's window: followed when it moves; while it is minimised
+        # or covered nothing is read and the overlay is hidden.
+        self._follow_hwnd = 0
+        self._follow_rect: Optional[tuple[int, int, int, int]] = None
+        self._follow_save = False
+        self._follow_fast_until = 0.0
+        self._resize_since = 0.0
+        self._board_hidden = False
+        self._grid_base = 0.0
+        self._grid_checked = 0.0
+        self._low_grid = 0
+        self._redetect_at = 0.0
+        self._redetect_backoff = 5.0
+        self._on_battery = False
+        self._battery_checked = -100.0
+        self.follow_timer = QTimer(self)
+        self.follow_timer.timeout.connect(self._follow_tick)
 
     # ------------------------------------------------------------ lifecycle
     def attach_window(self, window: MainWindow) -> None:
@@ -206,7 +278,14 @@ class Controller(QObject):
         self.quitting = True
         self.poll_timer.stop()
         self.settle_timer.stop()
+        self.follow_timer.stop()
+        if self._review_dialog is not None:
+            try:
+                self._review_dialog.close()
+            except Exception:
+                pass
         self.engine.shutdown()
+        self.quick.shutdown()
         self.capture.close()
         self.hotkeys.close()
         self.keybinds_panel.close()
@@ -296,6 +375,8 @@ class Controller(QObject):
             "toggle_turn": self.toggle_turn,
             "flip_board": self.flip_board,
             "copy_fen": self.copy_fen,
+            "review_game": self.review_game,
+            "hint_mode": self.cycle_hint_mode,
             "settings": self.open_settings,
             "quit": self.quit,
         }
@@ -316,6 +397,7 @@ class Controller(QObject):
                 self.poll_timer.start()
         else:
             self.poll_timer.stop()
+        self._update_follow_timer()
 
     def _is_my_turn(self) -> bool:
         if self.board is None:
@@ -323,10 +405,20 @@ class Controller(QObject):
         mine = chess.WHITE if self.cfg.board.user_color == "white" else chess.BLACK
         return self.board.turn == mine
 
+    def game_board(self) -> Optional[chess.Board]:
+        """The current position with the moves that led to it (since the
+        last capture or pawn move), so the engine sees repetitions."""
+        if self.board is None:
+            return None
+        line = self._line
+        if line is not None and line.fen() == self.board.fen():
+            return line.copy()
+        return self.board.copy(stack=False)
+
     def _analysis_wanted(self) -> bool:
         if self.board is None:
             return False
-        if self.board.is_game_over(claim_draw=True):
+        if game_over(self.game_board()):
             return False
         if (
             self.cfg.overlay.only_my_turn
@@ -429,6 +521,12 @@ class Controller(QObject):
         self.engine.stop()
         self._conflict_streak = 0
         self.confirm_timer.stop()
+        self._archive_record()
+        self._opening = None
+        self._opening_fen = ""
+        self._bar_value = None
+        self._forget_board_window()
+        self._board_hidden = False
 
     def force_scan(self) -> None:
         if self.quitting or self._modal_open:
@@ -504,8 +602,24 @@ class Controller(QObject):
             or not self.cfg.board.rect
             or not self.cfg.capture.auto_follow
             or self.engine_stopped
+            or self._board_hidden
         ):
             return
+        if self._holding_piece():
+            # A piece is being dragged: leave the screen alone until it is
+            # dropped. A frame with the piece under the cursor reads as a
+            # wrong position, and grabbing the board every few milliseconds
+            # competes with the browser drawing the drag. Only the mouse is
+            # checked meanwhile, which costs next to nothing.
+            self._drag_paused = True
+            self._moving_frame = None
+            self.poll_timer.setInterval(MOTION_POLL_MS)
+            return
+        if self._drag_paused:
+            # Dropped: back to the normal pace. A move shows up below as a
+            # change and is read once the drop animation has settled.
+            self._drag_paused = False
+            self.poll_timer.setInterval(max(50, int(self.cfg.capture.interval_ms)))
         if not self._rect_checked:
             self._check_saved_rect()
         try:
@@ -551,9 +665,38 @@ class Controller(QObject):
         else:
             self._process_pending()
 
+    def _holding_piece(self) -> bool:
+        """True while the main mouse button is held on or near the board,
+        i.e. a piece is being dragged. Gives up after MAX_HOLD_PAUSE_S so a
+        button that stays down cannot stop the board being read for good."""
+        rect = self.cfg.board.rect
+        held = False
+        if rect and primary_button_down():
+            pos = cursor_pos()
+            if pos is not None:
+                x, y, w, h = (int(v) for v in rect)
+                # A dragged piece can be carried a little past the edge.
+                margin = max(w, h) / 8.0
+                held = (
+                    x - margin <= pos[0] < x + w + margin
+                    and y - margin <= pos[1] < y + h + margin
+                )
+        if not held:
+            self._held_since = None
+            return False
+        now = time.monotonic()
+        if self._held_since is None:
+            self._held_since = now
+        return now - self._held_since < MAX_HOLD_PAUSE_S
+
     def _confirm_scan(self) -> None:
         """Re-read the board after a scan that contradicted the tracked game."""
         if self.quitting or self._modal_open or self._processing or self._pending_frame is not None:
+            return
+        if self._holding_piece():
+            # Mid-drag the screen shows the piece under the cursor; check
+            # again shortly (the poll reads the board once it is dropped).
+            self.confirm_timer.start()
             return
         frame = self._grab_board()
         if frame is None:
@@ -764,6 +907,10 @@ class Controller(QObject):
             self.tracker.note_position(match.board)
             self.tracker.apply(match.board)
             moved = bool(match.moves)
+            if match.resynced:
+                self._line = None  # rebuilt from the screen: history unknown
+            elif moved:
+                self._line = extend_line(self._line, previous, match.moves, match.board)
             self.board = match.board
             self.cfg.board.side_to_move = (
                 "white" if self.board.turn == chess.WHITE else "black"
@@ -771,6 +918,13 @@ class Controller(QObject):
             if moved:
                 self.last_move = match.moves[-1]
                 self._learn_from_moves(previous, match, extracted)
+                if match.resynced:
+                    self._archive_record()
+                else:
+                    try:
+                        self._record_moves(previous, list(match.moves))
+                    except Exception:
+                        log.exception("Could not record the moves")
             if not match.resynced and not match.conflicts and match.score >= 0.95:
                 self._repair_library(match.board, extracted)
             if moved:
@@ -778,6 +932,7 @@ class Controller(QObject):
                 self._play_sound("opponent_move" if self._is_my_turn() else "my_move")
             elif match.resynced:
                 self.last_move = None
+                self._archive_record()
             try:
                 save_config(self.cfg)
             except Exception:
@@ -1445,6 +1600,8 @@ class Controller(QObject):
         self._touch()
 
     def new_game(self) -> None:
+        self._archive_record()
+        self._bar_value = None
         self.board = chess.Board()
         self.tracker.reset()
         self.last_move = None
@@ -1478,6 +1635,8 @@ class Controller(QObject):
             self._set_status("Invalid FEN", "warn", f"That FEN could not be loaded: {exc}")
             self._touch()
             return
+        self._archive_record()
+        self._bar_value = None
         self.board = board
         self.tracker.reset()
         for letter, square in RIGHT_SQUARES.items():
@@ -1632,10 +1791,18 @@ class Controller(QObject):
         self.hotkeys.unregister_all()
         accepted = False
         clear_library = False
+        clear_openings = False
         try:
-            dialog = SettingsDialog(self.window, self.cfg, library_size=len(self.library))
+            dialog = SettingsDialog(
+                self.window,
+                self.cfg,
+                library_size=len(self.library),
+                openings=self.engine.openings,
+                speed=self.engine.speed,
+            )
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
             clear_library = dialog.clear_library_requested
+            clear_openings = dialog.clear_openings_requested
             dialog.deleteLater()
         finally:
             self._modal_open = False
@@ -1652,9 +1819,18 @@ class Controller(QObject):
             self.cfg.recognition.trained = False
             self._last_frame = None
             log.info("Learned piece library cleared from Settings")
+        if clear_openings:
+            self.engine.openings.clear()
+            log.info("Remembered opening positions cleared from Settings")
         save_config(self.cfg)
         self.stockfish_path = find_stockfish(self.cfg.engine.stockfish_path)
         self.engine_name = "Stockfish" if self.stockfish_path else "Built-in engine"
+        self.quick.set_path_hint(self.cfg.engine.stockfish_path)
+        self.quick.set_syzygy(self.cfg.engine.syzygy_path)
+        self._bar_requested = ""
+        if self.cfg.overlay.move_feedback == "off":
+            self._feedback_pending = []
+            self._clear_feedback()
         self._register_hotkeys()
         self._update_timer_state()
         self._preload_sounds()
@@ -1672,6 +1848,556 @@ class Controller(QObject):
                     "Stockfish was not found. The built-in engine will be used.",
                 )
 
+    # ------------------------------------------------ game record / feedback
+    def _user_colour(self) -> chess.Color:
+        return chess.WHITE if self.cfg.board.user_color == "white" else chess.BLACK
+
+    def _quick_ready(self) -> bool:
+        return self.quick.available()
+
+    def _store_eval(self, key: str, ev: dict) -> None:
+        """Keep the deepest evaluation seen for each position."""
+        if not key or not ev:
+            return
+        old = self._evals.get(key)
+        if old is not None and int(old.get("depth") or 0) > int(ev.get("depth") or 0):
+            return
+        self._evals[key] = ev
+        if len(self._evals) > 6000:
+            for stale in list(self._evals)[:1500]:
+                del self._evals[stale]
+
+    def _store_payload(self, payload: dict) -> None:
+        """Remember the main engine's score for the position it searched."""
+        if not payload.get("final") and int(payload.get("depth") or 0) < 10:
+            return
+        fen = str(payload.get("fen") or self._analysis_fen or "")
+        if not fen:
+            return
+        ev = eval_from_payload(payload)
+        if ev is not None:
+            self._store_eval(eval_key_fen(fen), ev)
+
+    def _quick_evaluated(self, key: str, ev: dict) -> None:
+        if self.quitting:
+            return
+        self._store_eval(key, ev)
+        self._try_feedback()
+        if self.board is not None and key == eval_key(self.board):
+            self._update_overlay()
+
+    def _archive_record(self) -> None:
+        """Put the game being recorded aside (for Review game) and forget
+        the feedback that belonged to it."""
+        record = self._record
+        if record is not None and len(record) >= 2:
+            self._last_record = record
+        self._record = None
+        self._grades = {}
+        self._feedback_pending = []
+        self._clear_feedback()
+
+    def _clear_feedback(self) -> None:
+        self._feedback_note = ("", None)
+        self.overlay.set_badge(None)
+
+    def _record_moves(self, previous: chess.Board, moves: list) -> None:
+        """Add the moves just seen to the game record and queue them for
+        feedback."""
+        record = self._record
+        if record is None or record.end_key() != position_key(previous):
+            self._archive_record()
+            record = self._record = GameRecord(previous)
+        first = len(record)
+        for move in moves:
+            if not record.push(move):
+                log.info("Move %s does not continue the recorded game; starting a new record", move)
+                self._archive_record()
+                if self.board is not None:
+                    self._record = GameRecord(self.board)
+                return
+        self._clear_feedback()
+        mode = self.cfg.overlay.move_feedback
+        if mode == "off":
+            self._feedback_pending = []
+            return
+        mine = self._user_colour()
+        # Only the newest few moves are worth a badge.
+        self._feedback_pending = [p for p in self._feedback_pending if p >= len(record) - 3]
+        for ply in range(first, len(record)):
+            colour = record.start.turn if ply % 2 == 0 else (not record.start.turn)
+            if mode == "both" or colour == mine:
+                self._feedback_pending.append(ply)
+        self._try_feedback()
+
+    def _try_feedback(self) -> None:
+        """Grade the moves waiting for feedback whose evaluations are in,
+        and ask the quick evaluator for the ones that are missing."""
+        record = self._record
+        if record is None or not self._feedback_pending or self.quitting:
+            return
+        boards = record.boards()
+        last = len(record) - 1
+        waiting: list[int] = []
+        for ply in self._feedback_pending:
+            if ply > last or ply in self._grades:
+                continue
+            before, after = boards[ply], boards[ply + 1]
+            ev_before = self._evals.get(eval_key(before))
+            if ev_before is None:
+                if self._quick_ready():
+                    self.quick.request(before, QUICK_FEEDBACK)
+                    waiting.append(ply)
+                continue
+            grade = grade_move(before, record.moves[ply], ply, ev_before, self._evals.get(eval_key(after)))
+            if grade is None:
+                if self._quick_ready():
+                    self.quick.request(after, QUICK_FEEDBACK)
+                    waiting.append(ply)
+                continue
+            self._grades[ply] = grade
+            if ply == last:
+                self._show_grade(grade)
+        self._feedback_pending = waiting
+
+    def _show_grade(self, grade) -> None:
+        if self.cfg.overlay.move_feedback == "off":
+            return
+        try:
+            square = chess.Move.from_uci(grade.move).to_square
+        except Exception:
+            return
+        colour = review.COLOURS.get(grade.grade, "#81B64C")
+        self.overlay.set_badge(square, review.SYMBOLS.get(grade.grade, ""), colour)
+        text = f"{grade.san} · {grade.label}"
+        if grade.bad and grade.best_san:
+            text += f" — {grade.best_san} was best"
+        self._feedback_note = (text, colour)
+        if grade.colour == self._user_colour() and grade.grade in (review.MISTAKE, review.BLUNDER):
+            self._play_sound("mistake")
+        self._update_overlay()
+        self._touch()
+
+    def _update_opening(self) -> None:
+        board = self.board
+        if board is None:
+            self._opening = None
+            self._opening_fen = ""
+            return
+        fen = board.board_fen()
+        if fen == self._opening_fen:
+            return
+        self._opening_fen = fen
+        if fen == chess.STARTING_BOARD_FEN:
+            self._opening = None
+            return
+        hit = opening_names.lookup(board)
+        if hit is not None:
+            self._opening = hit
+
+    def opening_text(self) -> str:
+        """ "B90 Sicilian Defense: Najdorf Variation", or "" when unknown."""
+        self._update_opening()
+        if self._opening is None:
+            return ""
+        return f"{self._opening[0]} {self._opening[1]}"
+
+    def _overlay_note(self) -> tuple[str, Optional[str]]:
+        text, colour = self._feedback_note
+        if text:
+            return text, colour
+        if self.cfg.overlay.show_opening and self._opening is not None:
+            return f"{self._opening[0]} {self._opening[1]}", "#A7A39C"
+        return "", None
+
+    def _bar_reading(self) -> Optional[tuple[float, str]]:
+        """(White's winning chance, score text) for the eval bar."""
+        board = self.board
+        if board is None:
+            return None
+        game = self.game_board()
+        done = review.final_win_percent(game) if game is not None else None
+        if done is not None:
+            return done, ("1-0" if done >= 100.0 else "0-1" if done <= 0.0 else "½")
+        key = eval_key(board)
+        info = self.best_info
+        cp = mate = None
+        found = False
+        if (
+            info
+            and eval_key_fen(str(info.get("fen") or self._analysis_fen or "")) == key
+            and int(info.get("depth") or 0) >= 6
+            and (info.get("score_cp") is not None or info.get("mate") is not None)
+        ):
+            cp, mate, found = info.get("score_cp"), info.get("mate"), True
+        else:
+            ev = self._evals.get(key)
+            if ev is not None:
+                cp, mate, found = ev.get("cp"), ev.get("mate"), True
+        if not found:
+            if (
+                not self.thinking
+                and not self._board_hidden
+                and self._bar_requested != key
+                and self._quick_ready()
+            ):
+                self._bar_requested = key
+                self.quick.request(game if game is not None else board, QUICK_FEEDBACK)
+            return None
+        if mate is not None:
+            text = f"M{abs(int(mate))}"
+        elif cp is not None:
+            text = f"{abs(int(cp)) / 100:.1f}"
+        else:
+            return None
+        return review.win_percent(cp, mate), text
+
+    def _refresh_extras(self) -> None:
+        """Eval bar and the overlay's opening / move-grade line."""
+        self._update_opening()
+        show_bar = bool(self.cfg.overlay.eval_bar and self.board is not None and not self.engine_stopped)
+        if show_bar:
+            reading = self._bar_reading()
+            if reading is not None:
+                self._bar_value = reading
+        if show_bar and self._bar_value is not None:
+            self.overlay.set_eval_bar(True, self._bar_value[0], self._bar_value[1])
+        else:
+            self.overlay.set_eval_bar(show_bar, None, "")
+        text, colour = self._overlay_note()
+        self.overlay.set_note(text, colour)
+
+    def _hinting(self) -> bool:
+        return self.cfg.overlay.hint_mode in ("piece", "tactic") and self._is_my_turn()
+
+    def _tactic_hint(self, info: dict) -> str:
+        board = self.board
+        sign = 1 if board.turn == chess.WHITE else -1
+        lines = [line for line in (info.get("lines") or [info]) if line.get("best_move")]
+
+        def value(line: dict) -> int:
+            mate = line.get("mate")
+            if mate is not None:
+                m = int(mate) * sign
+                return 100000 - m if m > 0 else -100000 - m
+            cp = line.get("score_cp")
+            return 0 if cp is None else int(cp) * sign
+
+        if not lines:
+            return "Find the best move"
+        mate = lines[0].get("mate")
+        if mate is not None and int(mate) * sign > 0:
+            n = abs(int(mate))
+            return "There's mate in one" if n == 1 else f"Mate in {n}: look for forcing moves"
+        if board.legal_moves.count() == 1:
+            return "Only one legal move"
+        if len(lines) < 2:
+            return "Find the best move"
+        best, second = value(lines[0]), value(lines[1])
+        if best - second >= 150:
+            if best >= -50:
+                return "There's a tactic here: one move stands out"
+            return "Careful: only one move holds"
+        return "No tactic: play a solid move"
+
+    def _show_hint(self, move: chess.Move, info: dict, meta: str) -> None:
+        board = self.board
+        if self.cfg.overlay.hint_mode == "piece":
+            piece = board.piece_at(move.from_square)
+            name = chess.piece_name(piece.piece_type) if piece is not None else "piece"
+            self.overlay.set_hint(move.from_square, "HINT", f"Move your {name}", "", meta)
+        else:
+            self.overlay.set_hint(None, "HINT", self._tactic_hint(info), "", meta)
+
+    def cycle_hint_mode(self) -> None:
+        """Off -> highlight the piece -> say whether there's a tactic -> off."""
+        o = self.cfg.overlay
+        before = self._search_lines()
+        modes = list(HINT_MODES)
+        o.hint_mode = modes[(modes.index(o.hint_mode) + 1) % len(modes)] if o.hint_mode in modes else "piece"
+        save_config(self.cfg)
+        self.footer_message = {
+            "off": "Hint mode off: full suggestions.",
+            "piece": "Hint mode: only the piece to move is lit up.",
+            "tactic": "Hint mode: only says whether there's a tactic.",
+        }.get(o.hint_mode, "")
+        if self.board is not None and self._search_lines() != before:
+            self._begin_analysis()
+        else:
+            self._update_overlay()
+        self._touch()
+
+    def review_game(self) -> None:
+        """Open the review of the game being played, or of the last one."""
+        record = self._record if self._record is not None and len(self._record) >= 1 else self._last_record
+        if record is None or len(record) == 0:
+            self.footer_message = "No moves to review yet: the review covers moves seen while the board is watched."
+            self._touch()
+            if self.window is not None:
+                self.window.notify("DoBetter", "No moves to review yet.")
+            return
+        from .review_ui import ReviewDialog
+
+        old = self._review_dialog
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        dialog = ReviewDialog(
+            self.window,
+            record,
+            self._evals,
+            self.quick,
+            user_colour=self._user_colour(),
+            engine_ready=self._quick_ready(),
+        )
+        dialog.finished.connect(self._review_closed)
+        self._review_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _review_closed(self, *_args) -> None:
+        self._review_dialog = None
+        self.quick.clear(QUICK_REVIEW)
+
+    # ------------------------------------------- following the board window
+    def _update_follow_timer(self) -> None:
+        want = (
+            not self.quitting
+            and bool(self.cfg.board.rect)
+            and not self.engine_stopped
+            and (self.cfg.capture.follow_window or self.cfg.engine.power_saver)
+        )
+        if want:
+            if not self.follow_timer.isActive():
+                self.follow_timer.start(FOLLOW_IDLE_MS)
+            return
+        self.follow_timer.stop()
+        self._forget_board_window()
+        if self._board_hidden:
+            self._board_hidden = False
+
+    def _forget_board_window(self) -> None:
+        self._follow_hwnd = 0
+        self._follow_rect = None
+        self._resize_since = 0.0
+        self._grid_base = 0.0
+        self._low_grid = 0
+
+    def _find_board_window(self, rect: list[int]) -> int:
+        """The top-level window the board is drawn in (0 = none found)."""
+        x, y, w, h = (int(v) for v in rect)
+        hwnd = root_window_at(x + w // 2, y + h // 2)
+        if not hwnd or is_own_window(hwnd) or is_desktop_window(hwnd):
+            return 0
+        win = window_rect(hwnd)
+        if win is None:
+            return 0
+        wx, wy, ww, wh = win
+        if x < wx - 2 or y < wy - 2 or x + w > wx + ww + 2 or y + h > wy + wh + 2:
+            return 0  # a pop-up or tooltip over the board, not its window
+        return hwnd
+
+    def _check_power(self, now: float) -> None:
+        if now - self._battery_checked < 10.0:
+            return
+        self._battery_checked = now
+        battery = on_battery()
+        if battery == self._on_battery:
+            return
+        self._on_battery = battery
+        log.info("Running on %s", "battery" if battery else "mains power")
+        if (
+            self.cfg.engine.power_saver
+            and self.board is not None
+            and self.analysis_paused
+            and not self._board_hidden
+            and not self._processing
+        ):
+            self._begin_analysis()  # start or stop thinking ahead
+
+    def _follow_tick(self) -> None:
+        if self.quitting or self._modal_open or self._processing:
+            return
+        rect = self.cfg.board.rect
+        if not rect:
+            return
+        now = time.monotonic()
+        self._check_power(now)
+        hwnd = self._follow_hwnd
+        if hwnd and not window_alive(hwnd):
+            self._forget_board_window()
+            hwnd = 0
+        if not hwnd:
+            # Only lock on to a window once a board has been read there.
+            if self.board is None:
+                return
+            hwnd = self._find_board_window(rect)
+            if not hwnd:
+                return
+            self._follow_hwnd = hwnd
+            self._follow_rect = window_rect(hwnd)
+        if window_minimized(hwnd) or window_cloaked(hwnd):
+            self._set_board_hidden(True, "minimised")
+            return
+        win = window_rect(hwnd)
+        if win is None:
+            return
+        if self.cfg.capture.follow_window and self._follow_moves(win, now):
+            return  # being resized: wait until it settles
+        if board_covered(hwnd, tuple(int(v) for v in self.cfg.board.rect)):
+            self._set_board_hidden(True, "covered")
+            return
+        self._set_board_hidden(False)
+        if self.cfg.capture.follow_window:
+            self._check_board_grid(now)
+
+    def _follow_moves(self, win: tuple[int, int, int, int], now: float) -> bool:
+        """Move the board with its window. True while a resize settles."""
+        old = self._follow_rect
+        self._follow_rect = win
+        if old is None:
+            return False
+        if win != old:
+            self._follow_fast_until = now + 1.5
+            self.follow_timer.setInterval(FOLLOW_FAST_MS)
+            if (win[2], win[3]) == (old[2], old[3]) and not self._resize_since:
+                dx, dy = win[0] - old[0], win[1] - old[1]
+                r = self.cfg.board.rect
+                self.cfg.board.rect = [r[0] + dx, r[1] + dy, r[2], r[3]]
+                self._follow_save = True
+                if not self._board_hidden:
+                    self._update_overlay()
+                return False
+            # Resized (or maximised, or moved to a screen with another
+            # scale): the page lays the board out again. Look for it once
+            # the size stops changing.
+            self._resize_since = now
+            self._set_board_hidden(True, "resizing")
+            return True
+        if self._resize_since:
+            if now - self._resize_since < 0.6:
+                return True
+            self._resize_since = 0.0
+            self._redetect_keep_game("the window was resized")
+        if self._follow_save:
+            self._follow_save = False
+            try:
+                save_config(self.cfg)
+            except Exception:
+                log.exception("Could not save the moved board position")
+        if now > self._follow_fast_until and self.follow_timer.interval() != FOLLOW_IDLE_MS:
+            self.follow_timer.setInterval(FOLLOW_IDLE_MS)
+        return False
+
+    def _check_board_grid(self, now: float) -> None:
+        """Every couple of seconds, check the board is still where it is
+        watched. Browser zoom or scrolling moves it without moving the
+        window; then the grid no longer lines up and it is looked for again."""
+        if (
+            self.board is None
+            or self._drag_paused
+            or self._moving_frame is not None
+            or self._pending_frame is not None
+            or now - self._grid_checked < 1.5
+        ):
+            return
+        self._grid_checked = now
+        try:
+            frame = self.capture.grab(self.cfg.board.rect)
+        except Exception:
+            return
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return
+        try:
+            score = float(_grid_score(warp_board(frame, (0, 0, frame.shape[1], frame.shape[0]))))
+        except Exception:
+            return
+        base = self._grid_base
+        if base <= 0.0:
+            if score >= 2.5:
+                self._grid_base = score
+            return
+        if score >= base * 0.6:
+            self._low_grid = 0
+            self._grid_base = base * 0.9 + score * 0.1
+            return
+        self._low_grid += 1
+        if self._low_grid < 2 or now < self._redetect_at:
+            return
+        found = self._redetect_keep_game("the board no longer lines up")
+        self._redetect_backoff = 5.0 if found else min(60.0, self._redetect_backoff * 2.0)
+        self._redetect_at = now + self._redetect_backoff
+
+    def _redetect_keep_game(self, why: str) -> bool:
+        """Find the board again after its window or page changed, keeping
+        the game. True when a board was found."""
+        if self.quitting or self._modal_open or self._processing:
+            return False
+        found = self.find_board_on_screen()
+        self._grid_base = 0.0
+        self._low_grid = 0
+        if found is None:
+            log.info("Board not found after %s", why)
+            return False
+        rect, score = found
+        win = self._follow_rect
+        if win is not None:
+            cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+            if not (win[0] <= cx <= win[0] + win[2] and win[1] <= cy <= win[1] + win[3]):
+                log.info("Board found outside its window after %s; ignored", why)
+                return False
+        old = self.cfg.board.rect
+        if old and all(abs(a - b) <= 3 for a, b in zip(old, rect)):
+            return True
+        log.info("Board moved after %s: %s -> %s (score %.1f)", why, old, list(rect), score)
+        self.cfg.board.rect = list(rect)
+        try:
+            save_config(self.cfg)
+        except Exception:
+            log.exception("Could not save the new board position")
+        self._last_frame = None
+        self._moving_frame = None
+        if not self._processing:
+            self._pending_frame = None
+            self.settle_timer.stop()
+        self._rect_checked = True
+        if not self._board_hidden:
+            self._update_overlay()
+            if self.cfg.capture.auto_follow:
+                self.force_scan()
+        self._touch()
+        return True
+
+    def _set_board_hidden(self, hidden: bool, why: str = "") -> None:
+        """The board's window is minimised or covered (or being resized):
+        stop reading the screen and hide the overlay until it is back."""
+        if hidden == self._board_hidden:
+            return
+        self._board_hidden = hidden
+        log.info("Board %s%s", "hidden" if hidden else "visible again", f" ({why})" if why else "")
+        if hidden:
+            self._moving_frame = None
+            if not self._processing:
+                self._pending_frame = None
+                self.settle_timer.stop()
+            self._hide_overlay()
+            if self.cfg.engine.power_saver and self.analysis_paused:
+                self.engine.stop()  # no thinking ahead while nobody can see it
+            self._touch()
+            return
+        if self.quitting or self._modal_open:
+            return
+        self._last_frame = None
+        self._update_overlay()
+        if self.cfg.capture.auto_follow and not self.engine_stopped:
+            self.force_scan()
+        elif self.board is not None and self.analysis_paused:
+            self._begin_analysis()
+        self._touch()
+
     # --------------------------------------------------------------- engine
     def _begin_analysis(self) -> None:
         if self.board is None or self.quitting:
@@ -1686,12 +2412,13 @@ class Controller(QObject):
             self._update_overlay()
             self._touch()
             return
-        if self.board.is_game_over(claim_draw=True):
+        game = self.game_board()
+        if game_over(game):
             self.engine.stop()
             self.thinking = False
             self.analysis_paused = False
             self.best_info = {}
-            self._set_status("Game over", "", self._game_over_text(self.board))
+            self._set_status("Game over", "", self._game_over_text(game))
             self._update_overlay()
             self._touch()
             return
@@ -1699,11 +2426,19 @@ class Controller(QObject):
             self.thinking = False
             self.analysis_paused = True
             self.best_info = {}
-            if self.cfg.engine.ponder and self.cfg.engine.kind != "builtin":
+            saving = self.cfg.engine.power_saver and (self._board_hidden or self._on_battery)
+            if saving and self.cfg.engine.ponder and self.cfg.engine.kind != "builtin":
+                self.engine.stop()
+                footer = (
+                    "Waiting for your turn. Power saver: not thinking ahead on battery."
+                    if self._on_battery
+                    else "Waiting for your turn. Power saver: not thinking ahead while the board is hidden."
+                )
+            elif self.cfg.engine.ponder and self.cfg.engine.kind != "builtin":
                 # Prepare answers to their likely replies while they think.
                 # A rescan of the same position leaves a running ponder alone.
                 limits = dataclasses.replace(self.cfg.engine, multipv=self._search_lines())
-                self.engine.ponder(self.board.fen(), limits)
+                self.engine.ponder(game, limits)
                 footer = "Waiting for your turn. Thinking ahead about their likely replies."
             else:
                 self.engine.stop()
@@ -1718,23 +2453,28 @@ class Controller(QObject):
         self.analysis_paused = False
         self.best_info = {}
         self._engine_error = ""
-        self._analysis_fen = self.board.fen()
+        self._analysis_fen = game.fen()
         self._set_status("Thinking", "", "Analysing the position…")
         self._update_overlay()
         self._touch()
         # Search enough lines for the runner-up and candidate arrows.
         limits = dataclasses.replace(self.cfg.engine, multipv=self._search_lines())
-        self.engine.analyze(self._analysis_fen, limits)
+        # Steer away from repetition draws only for the user's own moves.
+        avoid = self.cfg.engine.avoid_repetition and self._is_my_turn()
+        self.engine.analyze(game, limits, avoid_repetition=avoid)
 
     def _search_lines(self) -> int:
         o = self.cfg.overlay
-        if o.arrows <= 1 and not o.candidates:
+        if o.arrows <= 1 and not o.candidates and o.hint_mode != "tactic":
             # Only the best move is drawn, so extra lines would just slow
             # Stockfish down (about 40% to the same depth with 3 lines).
             return 1
         lines = max(self.cfg.engine.multipv, o.arrows)
         if o.candidates:
             lines = max(lines, o.candidates)
+        if o.hint_mode == "tactic":
+            # "Is there a tactic" compares the best move with the next one.
+            lines = max(lines, 2)
         return lines
 
     def _is_stale(self, payload: dict) -> bool:
@@ -1749,6 +2489,7 @@ class Controller(QObject):
         self.analysis_paused = False
         if info.get("engine"):
             self.engine_name = str(info["engine"])
+        self._store_payload(info)
         self._update_overlay()
         self._touch()
 
@@ -1761,6 +2502,8 @@ class Controller(QObject):
         self.best_info = dict(result)
         if result.get("engine"):
             self.engine_name = str(result["engine"])
+        self._store_payload(result)
+        self._try_feedback()
         move = self.best_move()
         if move is not None:
             try:
@@ -1772,6 +2515,10 @@ class Controller(QObject):
             detail = f"{san} · {value}"
             if depth:
                 detail += f" · depth {depth}"
+            if result.get("cached"):
+                detail += " · remembered"
+            if result.get("avoided_repetition"):
+                detail += " · avoids a repetition draw"
             self._set_status("Ready", "ok", detail)
             fen = self.board.fen()
             if self._is_my_turn() and fen != self._best_sound_fen:
@@ -1940,7 +2687,7 @@ class Controller(QObject):
         """Keep the overlay on screen whenever it is enabled and a board region
         is set. Arrows are drawn only for a finished search; otherwise the
         panel says what the helper is waiting for."""
-        if not self.cfg.board.rect:
+        if not self.cfg.board.rect or self._board_hidden:
             self._hide_overlay()
             return
         enabled = self.cfg.overlay.enabled
@@ -1973,11 +2720,14 @@ class Controller(QObject):
             bits.append(f"{nodes / 1_000_000:.1f}M")
         elif nodes >= 1000:
             bits.append(f"{nodes / 1000:.0f}k")
+        if info.get("tbhits"):
+            bits.append("TB")
         return " · ".join(bits)
 
     def _fill_overlay(self) -> None:
         overlay = self.overlay
         board = self.board
+        self._refresh_extras()
         if self.engine_stopped:
             key = self.cfg.hotkeys.get("toggle_engine", "")
             overlay.set_message("STOPPED", "Engine stopped", f"{key} to start" if key else "")
@@ -1985,8 +2735,9 @@ class Controller(QObject):
         if board is None:
             overlay.set_message("WAITING", "Waiting for the board…", "Scan the board to start")
             return
-        if board.is_game_over(claim_draw=True):
-            overlay.set_message("GAME OVER", self._game_over_text(board))
+        game = self.game_board()
+        if game_over(game):
+            overlay.set_message("GAME OVER", self._game_over_text(game))
             return
         rights = rights_from_board(board)
         rights_text = f"rights {rights}" if rights else "rights —"
@@ -2005,12 +2756,18 @@ class Controller(QObject):
             # limit. The moves it is weighing meanwhile can be shown as thin
             # candidate arrows.
             progress = self._engine_meta(info) if info else str(self.engine_name)
-            candidates = self._candidate_moves(info, set(), self.cfg.overlay.candidates)
+            if self._hinting():
+                candidates = []  # the arrows would give the hint away
+            else:
+                candidates = self._candidate_moves(info, set(), self.cfg.overlay.candidates)
             overlay.set_message("THINKING", "Thinking…", progress, candidates=candidates)
             return
         move = self.best_move()
         if move is None:
             overlay.set_message("NO MOVE", "No legal move found")
+            return
+        if mine and self._hinting():
+            self._show_hint(move, info, f"{self._engine_meta(info)}   {rights_text}")
             return
 
         def san_of(m: chess.Move) -> str:

@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStyle,
+    QStyleOptionSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -36,7 +38,7 @@ from .config import (
     appdata_dir,
     format_think_time,
 )
-from . import sounds
+from . import engine_speed, opening_cache, sounds
 from .engine import (
     STOCKFISH_GITHUB_URL,
     BUILDS_BY_KEY,
@@ -45,9 +47,11 @@ from .engine import (
     detect_stockfish_build,
     find_stockfish,
     stockfish_hint_problem,
+    syzygy_folder,
+    tablebase_count,
 )
 from .hotkeys import hotkey_available, key_name_for_vk, normalise_hotkey
-from .theme import ACCENT, DANGER, TEXT_MUTED, make_button, refresh
+from .theme import ACCENT, DANGER, DISABLED, TEXT_MUTED, make_button, refresh
 from .widgets import Card
 
 
@@ -151,11 +155,91 @@ class HotkeyEdit(QLineEdit):
         super().keyReleaseEvent(event)
 
 
+class MarkedSlider(QSlider):
+    """Horizontal slider that can show a small bump with "Recommended" under it.
+
+    The room for the label is kept even with no bump, so the dialog does not
+    move when one appears. The groove stays centred, in line with the row's
+    label and value.
+    """
+
+    MARK_TEXT = "Recommended"
+    HEIGHT = 38
+
+    def __init__(self) -> None:
+        super().__init__(Qt.Orientation.Horizontal)
+        self._mark: Optional[int] = None
+        self.setFixedHeight(self.HEIGHT)
+
+    def mark(self) -> Optional[int]:
+        return self._mark
+
+    def setMark(self, position: Optional[int]) -> None:
+        if position is not None:
+            position = max(self.minimum(), min(self.maximum(), int(position)))
+        if position != self._mark:
+            self._mark = position
+            self.update()
+
+    def _handle_rect(self, position: int) -> QRectF:
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        option.sliderPosition = position
+        option.sliderValue = position
+        rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self
+        )
+        return QRectF(rect)
+
+    def mark_center(self) -> Optional[QPointF]:
+        """Where the bump is drawn: the handle's centre at the marked position."""
+        if self._mark is None:
+            return None
+        return self._handle_rect(self._mark).center()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().paintEvent(event)
+        centre = self.mark_center()
+        if centre is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        enabled = self.isEnabled()
+        # Keep the bump under the handle when the handle sits on it.
+        handle = self._handle_rect(self.sliderPosition()).center()
+        visible = QPainterPath()
+        visible.addRect(QRectF(self.rect()))
+        hole = QPainterPath()
+        hole.addEllipse(handle, 8.0, 8.0)
+        painter.setClipPath(visible.subtracted(hole))
+        bump = QColor("#E4E2DE" if enabled else DISABLED)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bump)
+        painter.drawRoundedRect(QRectF(centre.x() - 2.0, centre.y() - 6.0, 4.0, 12.0), 2.0, 2.0)
+        painter.setClipping(False)
+
+        font = QFont(self.font())
+        font.setPixelSize(9)
+        painter.setFont(font)
+        metrics = QFontMetricsF(font)
+        width = metrics.horizontalAdvance(self.MARK_TEXT)
+        left = min(max(0.0, centre.x() - width / 2.0), max(0.0, self.width() - width))
+        top = centre.y() + 8.0
+        painter.setPen(QColor(TEXT_MUTED if enabled else DISABLED))
+        painter.drawText(
+            QRectF(left, top, width + 1.0, self.height() - top),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
+            self.MARK_TEXT,
+        )
+        painter.end()
+
+
 class SliderRow(QWidget):
     """Label + slider + value readout.
 
     With ``values`` the slider walks through that list of presets (for example
-    think times); otherwise it covers ``minimum``..``maximum`` directly.
+    think times); otherwise it covers ``minimum``..``maximum`` directly. With
+    ``marked`` the slider can show a "Recommended" bump (see :meth:`setMark`).
     """
 
     def __init__(
@@ -169,6 +253,7 @@ class SliderRow(QWidget):
         formatter: Optional[Callable[[int], str]] = None,
         values: Optional[Sequence[int]] = None,
         tooltip: str = "",
+        marked: bool = False,
     ) -> None:
         super().__init__()
         self._suffix = suffix
@@ -180,7 +265,7 @@ class SliderRow(QWidget):
         self.label = QLabel(label)
         self.label.setMinimumWidth(150)
         layout.addWidget(self.label)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider = MarkedSlider() if marked else QSlider(Qt.Orientation.Horizontal)
         if self._values:
             self.slider.setRange(0, len(self._values) - 1)
             self.slider.setSingleStep(1)
@@ -223,17 +308,40 @@ class SliderRow(QWidget):
         position = self.slider.value()
         return self._values[position] if self._values else position
 
+    def setMark(self, value: Optional[int]) -> None:
+        """Show the "Recommended" bump at ``value`` (None hides it)."""
+        if isinstance(self.slider, MarkedSlider):
+            self.slider.setMark(None if value is None else self._position_for(value))
+
+    def markValue(self) -> Optional[int]:
+        if not isinstance(self.slider, MarkedSlider) or self.slider.mark() is None:
+            return None
+        position = self.slider.mark()
+        return self._values[position] if self._values else position
+
 
 class SettingsDialog(QDialog):
     """Edits a :class:`Config` in place when the user saves.
 
     ``clear_library_requested`` is set when the user asked to forget the
-    learned piece templates; the controller performs it after ``accept``.
+    learned piece templates, and ``clear_openings_requested`` when they asked
+    to forget the remembered openings; the controller does both after
+    ``accept``.
     """
 
-    def __init__(self, parent: Optional[QWidget], cfg: Config, library_size: int = 0) -> None:
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        cfg: Config,
+        library_size: int = 0,
+        openings: Optional[opening_cache.OpeningCache] = None,
+        speed: Optional[engine_speed.SpeedModel] = None,
+    ) -> None:
         super().__init__(parent)
         self.cfg = cfg
+        self._openings = openings if openings is not None else opening_cache.shared()
+        self._speed = speed if speed is not None else engine_speed.shared()
+        self.clear_openings_requested = False
         self._colour = cfg.overlay.color
         self._colours = [cfg.overlay.color, cfg.overlay.color_2, cfg.overlay.color_3]
         self._candidate_colour = cfg.overlay.color_candidates
@@ -385,6 +493,7 @@ class SettingsDialog(QDialog):
             self.cfg.engine.depth,
             formatter=lambda v: f"{v} ply",
             tooltip="Stockfish stops at this depth or the think time, whichever comes first.",
+            marked=True,
         )
         layout.addWidget(self.depth_row)
         self.time_row = SliderRow(
@@ -394,8 +503,10 @@ class SettingsDialog(QDialog):
             self.cfg.engine.movetime_ms,
             values=THINK_TIME_STEPS_MS,
             formatter=format_think_time,
+            marked=True,
         )
         layout.addWidget(self.time_row)
+        self._link_recommendations("stockfish", self.depth_row, self.time_row, 30)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
@@ -427,6 +538,14 @@ class SettingsDialog(QDialog):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
+        self.avoid_repetition = QCheckBox("Avoid draws by repetition")
+        self.avoid_repetition.setToolTip(
+            "On your turn, recommends a move that keeps the game going instead of one "
+            "that repeats the position into a draw, unless every other move is clearly "
+            "worse (about a pawn). When you are losing, the draw is still recommended."
+        )
+        self.avoid_repetition.setChecked(self.cfg.engine.avoid_repetition)
+        layout.addWidget(self.avoid_repetition)
         self.ponder = QCheckBox("Think ahead on the opponent's turn")
         self.ponder.setToolTip(
             "While your opponent thinks, Stockfish analyses their most likely replies. "
@@ -435,6 +554,56 @@ class SettingsDialog(QDialog):
         )
         self.ponder.setChecked(self.cfg.engine.ponder)
         layout.addWidget(self.ponder)
+        self.opening_cache = QCheckBox("Cache opening positions")
+        self.opening_cache.setToolTip(
+            "Keeps Stockfish's answers for the first moves of a game on this computer. "
+            "When a position comes up again, its best move shows at once instead of being "
+            "searched again. An answer from a shorter search than your settings ask for is redone."
+        )
+        self.opening_cache.setChecked(self.cfg.engine.opening_cache)
+        layout.addWidget(self.opening_cache)
+        openings_row = QHBoxLayout()
+        self.openings_label = QLabel("")
+        self.openings_label.setProperty("role", "small")
+        openings_row.addWidget(self.openings_label, 1)
+        self.clear_openings_button = make_button("Forget openings", "danger", 30)
+        self.clear_openings_button.clicked.connect(self._clear_openings)
+        openings_row.addWidget(self.clear_openings_button)
+        layout.addLayout(openings_row)
+        self._update_openings_label()
+
+        layout.addSpacing(4)
+        layout.addWidget(self._micro("Endgame tablebases"))
+        tb_row = QHBoxLayout()
+        self.syzygy_edit = QLineEdit(self.cfg.engine.syzygy_path)
+        self.syzygy_edit.setPlaceholderText("Optional: folder with Syzygy tablebase files")
+        self.syzygy_edit.setClearButtonEnabled(True)
+        self.syzygy_edit.setToolTip(
+            "Syzygy tablebases hold the perfect result of every endgame with few pieces. "
+            "With them Stockfish plays those endgames perfectly and shows TB in the panel. "
+            "The 3-, 4- and 5-piece set is about 1 GB; download it from tablebase.lichess.ovh "
+            "or syzygy-tables.info and pick its folder here."
+        )
+        self.syzygy_edit.textChanged.connect(lambda _text: self._update_syzygy_label())
+        tb_row.addWidget(self.syzygy_edit, 1)
+        self.syzygy_browse = make_button("Browse", "secondary", 30)
+        self.syzygy_browse.clicked.connect(self._browse_syzygy)
+        tb_row.addWidget(self.syzygy_browse)
+        layout.addLayout(tb_row)
+        self.syzygy_label = QLabel("")
+        self.syzygy_label.setProperty("role", "small")
+        self.syzygy_label.setWordWrap(True)
+        layout.addWidget(self.syzygy_label)
+        self._update_syzygy_label()
+
+        self.power_saver = QCheckBox("Power saver")
+        self.power_saver.setToolTip(
+            "No thinking ahead on the opponent's turn while the browser is minimised or "
+            "covered, or while this computer runs on battery. On battery Stockfish also "
+            "uses half the threads."
+        )
+        self.power_saver.setChecked(self.cfg.engine.power_saver)
+        layout.addWidget(self.power_saver)
         self._stockfish_widgets: list[QWidget] = [
             self.path_edit,
             self.browse_button,
@@ -446,6 +615,9 @@ class SettingsDialog(QDialog):
             self.hash_mb,
             self.multipv,
             self.ponder,
+            self.opening_cache,
+            self.syzygy_edit,
+            self.syzygy_browse,
         ]
 
         layout.addSpacing(4)
@@ -457,6 +629,7 @@ class SettingsDialog(QDialog):
             self.cfg.engine.builtin_depth,
             formatter=lambda v: f"{v} ply",
             tooltip="Each extra ply costs several times more time in the pure-Python engine.",
+            marked=True,
         )
         layout.addWidget(self.builtin_depth_row)
         self.builtin_time_row = SliderRow(
@@ -466,8 +639,10 @@ class SettingsDialog(QDialog):
             self.cfg.engine.builtin_movetime_ms,
             values=THINK_TIME_STEPS_MS,
             formatter=format_think_time,
+            marked=True,
         )
         layout.addWidget(self.builtin_time_row)
+        self._link_recommendations("builtin", self.builtin_depth_row, self.builtin_time_row, 8)
         self._builtin_widgets: list[QWidget] = [self.builtin_depth_row, self.builtin_time_row]
         self._engine_changed()
 
@@ -499,6 +674,14 @@ class SettingsDialog(QDialog):
         self.auto_follow = QCheckBox("Follow the game automatically")
         self.auto_follow.setChecked(self.cfg.capture.auto_follow)
         layout.addWidget(self.auto_follow)
+        self.follow_window = QCheckBox("Follow the browser window")
+        self.follow_window.setToolTip(
+            "When the browser window moves, the outline and arrows move with it. After the "
+            "window is resized or the page is zoomed, the board is found again and the game "
+            "goes on. While the window is minimised or covered, the screen is not read."
+        )
+        self.follow_window.setChecked(self.cfg.capture.follow_window)
+        layout.addWidget(self.follow_window)
 
     def _build_overlay_section(self) -> None:
         card, layout = self._card(
@@ -588,6 +771,58 @@ class SettingsDialog(QDialog):
         self.show_hud = QCheckBox("Show move + evaluation bar under the board")
         self.show_hud.setChecked(self.cfg.overlay.show_hud)
         layout.addWidget(self.show_hud)
+        self.eval_bar = QCheckBox("Show an evaluation bar beside the board")
+        self.eval_bar.setToolTip("White's winning chances, filled from White's side, with the score.")
+        self.eval_bar.setChecked(self.cfg.overlay.eval_bar)
+        layout.addWidget(self.eval_bar)
+        self.show_opening = QCheckBox("Show the opening name")
+        self.show_opening.setToolTip("The opening's ECO code and name, from the Lichess openings list.")
+        self.show_opening.setChecked(self.cfg.overlay.show_opening)
+        layout.addWidget(self.show_opening)
+
+        hint_row = QHBoxLayout()
+        hint_label = QLabel("Hint mode")
+        hint_label.setMinimumWidth(150)
+        hint_tip = (
+            "For practice: instead of the best move, light up only the piece to move, or only "
+            "say whether there's a tactic in the position."
+        )
+        hint_label.setToolTip(hint_tip)
+        hint_row.addWidget(hint_label)
+        self.hint_mode = QComboBox()
+        self.hint_mode.setFixedHeight(30)
+        self.hint_mode.setFixedWidth(260)
+        self.hint_mode.setToolTip(hint_tip)
+        for key, text in (
+            ("off", "Off: show the best move"),
+            ("piece", "Only the piece to move"),
+            ("tactic", "Only say if there's a tactic"),
+        ):
+            self.hint_mode.addItem(text, key)
+        self.hint_mode.setCurrentIndex(max(0, self.hint_mode.findData(self.cfg.overlay.hint_mode)))
+        hint_row.addWidget(self.hint_mode)
+        hint_row.addStretch(1)
+        layout.addLayout(hint_row)
+
+        feedback_row = QHBoxLayout()
+        feedback_label = QLabel("Move feedback")
+        feedback_label.setMinimumWidth(150)
+        feedback_tip = (
+            "After a move, a badge on its square grades it (best, excellent, good, book, "
+            "inaccuracy, mistake, blunder) and the panel names the better move. Needs Stockfish."
+        )
+        feedback_label.setToolTip(feedback_tip)
+        feedback_row.addWidget(feedback_label)
+        self.move_feedback = QComboBox()
+        self.move_feedback.setFixedHeight(30)
+        self.move_feedback.setFixedWidth(260)
+        self.move_feedback.setToolTip(feedback_tip)
+        for key, text in (("off", "Off"), ("mine", "My moves"), ("both", "Both sides")):
+            self.move_feedback.addItem(text, key)
+        self.move_feedback.setCurrentIndex(max(0, self.move_feedback.findData(self.cfg.overlay.move_feedback)))
+        feedback_row.addWidget(self.move_feedback)
+        feedback_row.addStretch(1)
+        layout.addLayout(feedback_row)
         self.only_my_turn = QCheckBox("Only show advice on my turn")
         self.only_my_turn.setChecked(self.cfg.overlay.only_my_turn)
         layout.addWidget(self.only_my_turn)
@@ -842,6 +1077,30 @@ class SettingsDialog(QDialog):
         self._update_library_label()
 
     # ---- engine actions --------------------------------------------------
+    def _link_recommendations(self, kind: str, depth_row: SliderRow, time_row: SliderRow, max_depth: int) -> None:
+        """Changing the think time marks the depth it usually reaches, and the
+        other way round: the depth marks the think time it usually needs.
+
+        Neither mark shows until its partner slider is moved.
+        """
+
+        def time_changed(_position: int) -> None:
+            try:
+                depth = self._speed.recommended_depth(kind, time_row.value(), 1, max_depth)
+            except Exception:
+                return
+            depth_row.setMark(depth)
+
+        def depth_changed(_position: int) -> None:
+            try:
+                think = self._speed.recommended_time_ms(kind, depth_row.value(), THINK_TIME_STEPS_MS)
+            except Exception:
+                return
+            time_row.setMark(think)
+
+        time_row.slider.valueChanged.connect(time_changed)
+        depth_row.slider.valueChanged.connect(depth_changed)
+
     def _engine_changed(self) -> None:
         kind = self.engine_kind.currentData()
         stockfish = kind in ("auto", "stockfish")
@@ -891,6 +1150,30 @@ class SettingsDialog(QDialog):
             )
             colour = DANGER
         self._set_status(text, colour)
+
+    def _browse_syzygy(self) -> None:
+        start = self.syzygy_edit.text().strip().split(os.pathsep)[0] if self.syzygy_edit.text().strip() else ""
+        folder = QFileDialog.getExistingDirectory(self, "Choose the Syzygy tablebase folder", start)
+        if folder:
+            self.syzygy_edit.setText(os.path.normpath(folder))
+
+    def _update_syzygy_label(self) -> None:
+        text = self.syzygy_edit.text().strip().strip('"')
+        if not text:
+            self.syzygy_label.setText("No tablebases: Stockfish searches endgames like any other position.")
+            self.syzygy_label.setStyleSheet(f"color: {TEXT_MUTED};")
+            return
+        if syzygy_folder(text) == "<empty>":
+            self.syzygy_label.setText("That folder does not exist.")
+            self.syzygy_label.setStyleSheet(f"color: {DANGER};")
+            return
+        count = tablebase_count(text)
+        if count:
+            self.syzygy_label.setText(f"{count} tablebase files found.")
+            self.syzygy_label.setStyleSheet(f"color: {ACCENT};")
+        else:
+            self.syzygy_label.setText("No Syzygy files (*.rtbw) in that folder.")
+            self.syzygy_label.setStyleSheet(f"color: {DANGER};")
 
     def _browse_stockfish(self) -> None:
         start = self.path_edit.text().strip()
@@ -1063,6 +1346,35 @@ class SettingsDialog(QDialog):
             self.library_label.setText("No learned pieces yet — the bundled recogniser is used.")
             self.clear_library_button.setEnabled(False)
 
+    def _update_openings_label(self) -> None:
+        try:
+            count = len(self._openings)
+        except Exception:
+            count = 0
+        if self.clear_openings_requested:
+            self.openings_label.setText("Remembered openings will be forgotten when you save.")
+            self.clear_openings_button.setEnabled(False)
+        elif count:
+            noun = "position" if count == 1 else "positions"
+            self.openings_label.setText(f"{count:,} opening {noun} remembered.")
+            self.clear_openings_button.setEnabled(True)
+        else:
+            self.openings_label.setText("No opening positions remembered yet.")
+            self.clear_openings_button.setEnabled(False)
+
+    def _clear_openings(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Forget openings",
+            "Forget every remembered opening position? Stockfish will search them again "
+            "the next time they come up.\n\nThis happens when you save.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.clear_openings_requested = True
+            self._update_openings_label()
+
     def _clear_library(self) -> None:
         answer = QMessageBox.question(
             self,
@@ -1128,11 +1440,16 @@ class SettingsDialog(QDialog):
         self.hash_mb.setValue(defaults.engine.hash_mb)
         self.multipv.setCurrentIndex(0)
         self.ponder.setChecked(defaults.engine.ponder)
+        self.opening_cache.setChecked(defaults.engine.opening_cache)
+        self.avoid_repetition.setChecked(defaults.engine.avoid_repetition)
+        self.syzygy_edit.setText(defaults.engine.syzygy_path)
+        self.power_saver.setChecked(defaults.engine.power_saver)
         self.builtin_depth_row.setValue(defaults.engine.builtin_depth)
         self.builtin_time_row.setValue(defaults.engine.builtin_movetime_ms)
         self.interval_row.setValue(defaults.capture.interval_ms)
         self.settle_row.setValue(defaults.capture.settle_ms)
         self.auto_follow.setChecked(defaults.capture.auto_follow)
+        self.follow_window.setChecked(defaults.capture.follow_window)
         self._colours = [defaults.overlay.color, defaults.overlay.color_2, defaults.overlay.color_3]
         self._update_colour_button()
         self.animate.setChecked(defaults.overlay.animate)
@@ -1147,6 +1464,10 @@ class SettingsDialog(QDialog):
         self._outline_colour = defaults.overlay.color_outline
         self._update_outline_colour_button()
         self.show_hud.setChecked(defaults.overlay.show_hud)
+        self.eval_bar.setChecked(defaults.overlay.eval_bar)
+        self.show_opening.setChecked(defaults.overlay.show_opening)
+        self.hint_mode.setCurrentIndex(max(0, self.hint_mode.findData(defaults.overlay.hint_mode)))
+        self.move_feedback.setCurrentIndex(max(0, self.move_feedback.findData(defaults.overlay.move_feedback)))
         self.only_my_turn.setChecked(defaults.overlay.only_my_turn)
         self.show_opponent.setChecked(defaults.overlay.show_opponent_best)
         self.show_coords.setChecked(defaults.overlay.show_coordinates)
@@ -1186,12 +1507,17 @@ class SettingsDialog(QDialog):
         e.hash_mb = self.hash_mb.value()
         e.multipv = self.multipv.currentData()
         e.ponder = self.ponder.isChecked()
+        e.opening_cache = self.opening_cache.isChecked()
+        e.avoid_repetition = self.avoid_repetition.isChecked()
+        e.syzygy_path = self.syzygy_edit.text().strip().strip('"')
+        e.power_saver = self.power_saver.isChecked()
         e.builtin_depth = self.builtin_depth_row.value()
         e.builtin_movetime_ms = self.builtin_time_row.value()
         c = self.cfg.capture
         c.interval_ms = self.interval_row.value()
         c.settle_ms = self.settle_row.value()
         c.auto_follow = self.auto_follow.isChecked()
+        c.follow_window = self.follow_window.isChecked()
         c.pixel_change_threshold = self.change_row.value() / 20.0
         o = self.cfg.overlay
         o.width = self.width_row.value()
@@ -1205,6 +1531,10 @@ class SettingsDialog(QDialog):
         o.outline_board = self.outline_board.isChecked()
         o.color_outline = self._outline_colour
         o.show_hud = self.show_hud.isChecked()
+        o.eval_bar = self.eval_bar.isChecked()
+        o.show_opening = self.show_opening.isChecked()
+        o.hint_mode = str(self.hint_mode.currentData())
+        o.move_feedback = str(self.move_feedback.currentData())
         o.only_my_turn = self.only_my_turn.isChecked()
         o.show_opponent_best = self.show_opponent.isChecked()
         o.show_coordinates = self.show_coords.isChecked()

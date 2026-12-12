@@ -26,6 +26,18 @@ moves pieces or clicks for you.
 - **Stockfish or built-in engine** – Stockfish can be downloaded from its
   official GitHub release in Settings. The self-contained built-in engine is
   always available as a fallback.
+- **Game review** – accuracy for both sides, a win-chance graph and every move
+  graded from Best to Blunder with the better move. Copy or save the game as PGN
+  with its evaluations (`Ctrl+Alt+G`).
+- **Move feedback and hint mode** – a badge on the board grades each move, with
+  a sound on a mistake. For practice, hint mode shows only the piece to move or
+  only says whether there's a tactic (`Ctrl+Alt+I`).
+- **Opening names and evaluation bar** – the panel names the opening (Lichess
+  openings list) and a bar beside the board shows the winning chances.
+- **Endgame tablebases** – point Settings → Engine at a folder of Syzygy files
+  and Stockfish plays those endgames perfectly.
+- **Follows the window, saves power** – the overlay follows the browser window
+  when it moves; while it is minimised or on battery, DoBetter does less work.
 - **Adjustable search depth and think time** – Stockfish 1–30 ply, the built-in
   engine 1–8 ply, and think time from 0.1 to 60 seconds. The sidebar sliders
   adjust whichever engine is active.
@@ -58,7 +70,9 @@ What carries over from the desktop app: board detection and grid snapping,
 the template library and the bundled piece classifier, legal-move tracking
 with irreversible castling rights, Stockfish with MultiPV arrows and thinking
 on the opponent's turn, the move panel under the board, the piece-checking
-dialog, sounds, FEN tools and the settings.
+dialog, sounds, FEN tools and the settings. Game review with PGN, move
+feedback, hint mode, opening names, the evaluation bar and the power saver
+work there too. Endgame tablebases and following the window are desktop-only.
 
 Shortcuts (change them at `chrome://extensions/shortcuts`, or the same page
 under `brave://` or `edge://`; the browser lets an extension suggest only four):
@@ -69,7 +83,7 @@ under `brave://` or `edge://`; the browser lets an extension suggest only four):
 | Scan now | `Alt+Shift+S` |
 | Toggle auto-follow | `Alt+Shift+A` |
 | Show/hide overlay | `Alt+Shift+H` |
-| Auto-detect, select board, stop engine, switch side, flip, copy FEN | not set |
+| Auto-detect, select board, stop engine, switch side, flip, copy FEN, review game, hint mode | not set |
 
 Limits: the whole board must be visible in the tab, and the side panel must
 stay open (it reads the board and runs Stockfish). The browser allows about two tab
@@ -158,6 +172,8 @@ rebuilt from scratch with **Recalibrate**.
 | Show/hide overlay | `Ctrl+Alt+H` |
 | Flip board | `Ctrl+Alt+F` |
 | Copy FEN | `Ctrl+Alt+C` |
+| Review game | `Ctrl+Alt+G` |
+| Hint mode | `Ctrl+Alt+I` |
 | Settings | `Ctrl+Alt+S` |
 | Quit | `Ctrl+Alt+Q` |
 
