@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "DoBetter",
   "short_name": "DoBetter",
-  "version": "26.3.0",
+  "version": "26.4.0",
   "description": "Reads the chess board in your tab and draws Stockfish's best move. Works in Chrome, Brave, Edge and other Chromium browsers.",
   "minimum_chrome_version": "116",
   "icons": {

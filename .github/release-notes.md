@@ -39,6 +39,7 @@ They start and run, but these features are Windows-only for now:
 - **Global hotkeys** do nothing. Use the controls in the app window instead.
 - **Sounds** are silent.
 - **Stockfish auto-download** only fetches the Windows engine. The built-in engine works on every system.
+- **Lc0** can't be downloaded from Settings. Install it with your package manager first; Settings then downloads the networks for Lc0 and Maia.
 - The overlay is **not hidden from screen capture**, so it shows up in recordings and screenshots.
 
 **Linux:** screen reading needs an **X11 session**. Under Wayland, log in with an "Xorg" / "X11" session instead.

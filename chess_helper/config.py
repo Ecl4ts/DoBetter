@@ -11,7 +11,7 @@ APP_NAME = "DoBetter"
 APP_ID = "DoBetter"
 # The settings folder's name before the rename; see migration.py.
 LEGACY_APP_ID = "ChessHelper"
-APP_VERSION = "26.3.0"
+APP_VERSION = "26.4.0"
 
 DEFAULT_HOTKEYS = {
     "select_board": "Ctrl+Alt+B",

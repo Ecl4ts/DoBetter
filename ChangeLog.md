@@ -2,7 +2,7 @@
 
 DoBetter shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
 
-## Unreleased
+## 26.4.0 — 2026-12-22
 
 ### Engines
 - **Leela Chess Zero (Lc0).** DoBetter can now play with Lc0, a neural-network engine that runs on your graphics card (any card with DirectX 12). Press **Download…** under Settings → Engine → *Lc0* to install it, and pick a small, medium or large network. Lc0 uses your think time and ignores the depth setting. Its first answer after a start takes a few seconds, because the network has to load.
