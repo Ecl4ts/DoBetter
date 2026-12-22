@@ -8,6 +8,7 @@ from PySide6.QtCore import QElapsedTimer, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from . import grade_icons
 from .vision import index_for_square
 
 
@@ -973,9 +974,10 @@ class OverlayWindow(QWidget):
             self._bar_enabled, self._bar_white, self._bar_text = enabled, white, text
             self.update()
 
-    def set_badge(self, square: Optional[int], symbol: str = "", colour: str = "") -> None:
-        """Grade badge on ``square`` (None removes it)."""
-        badge = None if square is None else (int(square), symbol, QColor(colour or "#81B64C"))
+    def set_badge(self, square: Optional[int], grade: str = "", colour: str = "") -> None:
+        """Badge of the move grade ``grade`` (a ``review`` grade key) on
+        ``square``; None removes it."""
+        badge = None if square is None else (int(square), grade, QColor(colour or "#81B64C"))
         old = self._badge
         if (badge is None) != (old is None) or (
             badge is not None and old is not None and (badge[0], badge[1], badge[2].name()) != (old[0], old[1], old[2].name())
@@ -1197,27 +1199,13 @@ class OverlayWindow(QWidget):
         painter.restore()
 
     def _paint_badge(self, painter: QPainter) -> None:
-        square, symbol, colour = self._badge
+        square, grade, colour = self._badge
         rect = square_rect(square, self._board_rect, self._flipped)
         radius = max(8.0, rect.width() * 0.2)
         centre = QPointF(rect.right() - radius * 0.55, rect.top() + radius * 0.55)
         painter.save()
         painter.setOpacity(1.0)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(QPen(QColor(255, 255, 255, 235), max(1.2, radius * 0.12)))
-        painter.setBrush(colour)
-        painter.drawEllipse(centre, radius, radius)
-        font = painter.font()
-        font.setFamily("Segoe UI")
-        font.setBold(True)
-        font.setPixelSize(max(6, int(radius * (1.15 if len(symbol) < 2 else 0.95))))
-        painter.setFont(font)
-        painter.setPen(QColor(255, 255, 255))
-        painter.drawText(
-            QRectF(centre.x() - radius, centre.y() - radius, radius * 2, radius * 2),
-            Qt.AlignmentFlag.AlignCenter,
-            symbol,
-        )
+        grade_icons.paint_badge(painter, centre, radius, grade, colour)
         painter.restore()
 
     def _paint_eval_bar(self, painter: QPainter) -> None:

@@ -38,6 +38,9 @@ def build_stylesheet() -> str:
     check = _a(resource_path("assets/check.png"))
     chevron = _a(resource_path("assets/chevron.png"))
     radio = _a(resource_path("assets/radio_dot.png"))
+    # Tiny chess pieces, see tools/make_texture.py. Qt picks the @2x file itself
+    # on scaled screens.
+    texture = f'background-image: url("{_a(resource_path("assets/texture.png"))}");'
     return f"""
     * {{
         font-family: "Segoe UI", "Inter", sans-serif;
@@ -49,16 +52,20 @@ def build_stylesheet() -> str:
     }}
     QMainWindow, QDialog {{
         background: {APP_BG};
+        {texture}
     }}
     QWidget#appRoot {{
         background: {APP_BG};
+        {texture}
     }}
     QFrame#sidebar {{
         background: {PANEL_BG};
+        {texture}
         border: none;
     }}
     QFrame#card {{
         background: {PANEL_BG};
+        {texture}
         border: none;
         border-radius: {RADIUS}px;
     }}

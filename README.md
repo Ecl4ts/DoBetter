@@ -23,14 +23,17 @@ moves pieces or clicks for you.
 - **Irreversible castling rights** – moving a king or rook, or capturing a rook
   on its home square, permanently removes the right. Re-scanning cannot restore
   it; use the castling chips in the sidebar to correct a position manually.
-- **Stockfish or built-in engine** – Stockfish can be downloaded from its
-  official GitHub release in Settings. The self-contained built-in engine is
-  always available as a fallback.
+- **Stockfish, Lc0 or built-in engine** – Stockfish and Leela Chess Zero (Lc0,
+  which runs on the graphics card) can be downloaded in Settings. The
+  self-contained built-in engine is always available as a fallback. Drag the
+  engines into the order you want; the next one takes over if one fails.
+- **Maia** – shows the move an opponent of a chosen rating (1100 to 1900) will
+  likely play, and what such a player would have played in a game review.
 - **Game review** – accuracy for both sides, a win-chance graph and every move
-  graded from Best to Blunder with the better move. Copy or save the game as PGN
+  graded from Brilliant to Blunder with the better move. Copy or save the game as PGN
   with its evaluations (`Ctrl+Alt+G`).
-- **Move feedback and hint mode** – a badge on the board grades each move, with
-  a sound on a mistake. For practice, hint mode shows only the piece to move or
+- **Move feedback and hint mode** – an icon on the board grades each move, from
+  Brilliant to Blunder, with a sound on a mistake. For practice, hint mode shows only the piece to move or
   only says whether there's a tactic (`Ctrl+Alt+I`).
 - **Opening names and evaluation bar** – the panel names the opening (Lichess
   openings list) and a bar beside the board shows the winning chances.
@@ -39,7 +42,8 @@ moves pieces or clicks for you.
 - **Follows the window, saves power** – the overlay follows the browser window
   when it moves; while it is minimised or on battery, DoBetter does less work.
 - **Adjustable search depth and think time** – Stockfish 1–30 ply, the built-in
-  engine 1–8 ply, and think time from 0.1 to 60 seconds. The sidebar sliders
+  engine 1–8 ply, and think time from 0.1 to 60 seconds (Lc0 only uses the
+  think time). The sidebar sliders
   adjust whichever engine is active.
 - **Capture-safe overlay** – the green arrow and HUD are excluded from screen
   capture (`WDA_EXCLUDEFROMCAPTURE`), so the program cannot read its own drawing
@@ -150,7 +154,9 @@ python main.py
    automatic detector already found the board, fine-tune the rectangle in the
    setup dialog.
 2. Choose **you play** (white/black), **pieces at the bottom**, and **side to
-   move**.
+   move**. When the board shows its coordinates (a–h, 1–8), the colour at the
+   bottom is picked for you. Whatever you save is kept until the site turns
+   its board.
 3. If the board is a standard starting position, the piece theme is learned
    automatically. Otherwise the piece-labeling dialog opens: assign one piece to
    each visual group, or mark a group **Ignore / empty**. This is a one-time
@@ -208,6 +214,10 @@ combination, so configs still on it are moved to `Ctrl+Alt+R` automatically.
   then constrained by an irreversible lost-rights set from that point on.
 - **Turn** in the sidebar flips the side to move if the site/app does not make it
   obvious.
+- Which colour is at the bottom is read from the board's coordinates while the
+  game runs, so the board turns with the site even in endgames. Boards without
+  coordinates are judged from the pawns and the pieces, at most once. After
+  **Flip** or Board setup, your choice is kept until the site turns its board.
 - **New game** resets the tracker and starts from the standard position.
 - **Load FEN** accepts a full FEN, including castling and side to move.
 - Debug images (raw board plus recognised labels) are written to
@@ -220,6 +230,7 @@ combination, so configs still on it are moved to `Ctrl+Alt+R` automatically.
 | `%APPDATA%\DoBetter\config.json` | settings, board rectangle, hotkeys |
 | `%APPDATA%\DoBetter\templates.npz` | learned piece templates |
 | `%APPDATA%\DoBetter\stockfish\` | downloaded Stockfish builds |
+| `%APPDATA%\DoBetter\lc0\` | downloaded Lc0 and the Lc0 and Maia networks |
 | `%APPDATA%\DoBetter\debug\` | board snapshots and label overlays |
 | `%APPDATA%\DoBetter\chess_helper.log` | runtime log |
 
@@ -248,7 +259,14 @@ checks its SHA-256 and unpacks it into the settings folder. **Download for**
 picks this computer's build (Windows x86-64 or ARM64, Linux x86-64, ARM64 or
 RISC-V 64, or macOS), but any of them can be chosen. You can also point to an
 existing Stockfish program with **Browse**.
-Without Stockfish the built-in engine is used automatically.
+Without Stockfish the next engine in your order is used automatically.
+
+**Lc0 or Maia does not start.**
+Lc0 needs a graphics card with DirectX 12 and, with the medium network, about
+1.2 GB of free graphics memory; try the small network if it fails. Maia runs on
+the processor. On macOS and Linux, install Lc0 with your package manager first;
+DoBetter then downloads only the networks. When an engine fails, the main
+window says why and the next one in your order takes over.
 
 **The overlay appears in the board preview.**
 Use Windows 10 2004 or newer, keep the overlay enabled, and make sure the app is
@@ -275,6 +293,9 @@ chess_helper/
   castling.py      irreversible castling-rights tracker
   config.py        persisted settings
   engine.py        Stockfish discovery/download and analysis bridge
+  lc0.py           Lc0 and the networks: versions, folders, starting it
+  lc0_download.py  downloads and checks Lc0 and the networks
+  maia.py          likely human moves from the Maia networks
   builtin_engine.py self-contained alpha-beta fallback
   hotkeys.py       Windows global hotkeys
   main_window.py   dashboard and tray
@@ -321,5 +342,5 @@ under Settings → *Check for updates on startup*.
 
 MIT License with a non-commercial condition; see [LICENSE](LICENSE). Personal,
 educational and other non-commercial use, changes and sharing are allowed;
-selling it or using it in a paid product or service is not. Stockfish is
-downloaded separately and keeps its own GPLv3 license.
+selling it or using it in a paid product or service is not. Stockfish, Lc0 and
+the Lc0 and Maia networks are downloaded separately and keep their own licenses.

@@ -608,8 +608,8 @@ const SETTINGS = [
     ["overlay.show_opening", "check", "Show the opening's name on the move panel"],
   ]],
   ["Practice", [
-    ["overlay.move_feedback", "select", "Move feedback", [["off", "Off"], ["mine", "My moves"], ["both", "Both sides"]], null, null,
-      "A badge on the board grades each move from Best to Blunder. Meant for games against the computer and analysis."],
+    ["overlay.move_feedback", "select", "Move feedback", [["off", "Off"], ["mine", "Only my moves"], ["both", "My moves and the opponent's"]], null, null,
+      "A badge on the board grades each move from Best to Blunder, yours and the opponent's. Meant for games against the computer and analysis."],
     ["overlay.hint_mode", "select", "Hints", [["off", "Off: show the best move"], ["piece", "Only the piece to move"], ["tactic", "Only say if there's a tactic"]]],
   ]],
   ["Engine", [
@@ -746,6 +746,7 @@ function showSettings(open) {
   $("settings").hidden = !open;
   $("main").hidden = open;
   if (open) fillSettings();
+  window.scrollTo(0, 0); // both pages share the window's scroll position
 }
 
 // ------------------------------------------------------------------ start

@@ -567,18 +567,23 @@ class MainWindow(QMainWindow):
             self._depth_label(self.depth_slider.value())
             self._time_label(self.time_slider.value())
         tip = "Built-in engine: 1–8 ply" if builtin else "Stockfish: 1–30 ply"
+        lc0 = self.controller.engine_kind == "lc0"
+        if lc0:
+            tip = "Lc0 has no use for a depth: it thinks for the time per move"
         self.depth_slider.setToolTip(tip)
+        self.depth_slider.setEnabled(not lc0)
         self.engine_note.setStyleSheet(f"color: {TEXT_MUTED};")
-        if self.controller.stockfish_path and cfg.engine.kind != "builtin":
-            engine = self.controller.engine_name or "Stockfish"
-            self.engine_note.setText(f"{engine} ready")
-            self.get_stockfish.hide()
+        problem = self.controller.engine_problem or self.controller.missing_engine_text()
+        if problem:
+            self.engine_note.setText(problem)
         elif cfg.engine.kind == "builtin":
             self.engine_note.setText("Built-in engine selected in Settings")
-            self.get_stockfish.hide()
         else:
-            self.engine_note.setText("Stockfish not found — built-in engine active")
-            self.get_stockfish.show()
+            note = f"{self.controller.engine_name} ready"
+            if self.controller.maia_on:
+                note += f" · Maia {cfg.engine.maia_rating} guesses your opponent's moves"
+            self.engine_note.setText(note)
+        self.get_stockfish.setVisible(builtin and cfg.engine.kind != "builtin")
         turn_key = cfg.hotkeys.get("toggle_turn", "")
         self.turn_button.setToolTip(
             "Click to make it the other side's move" + (f"  ({turn_key})" if turn_key else "")
@@ -658,6 +663,11 @@ class MainWindow(QMainWindow):
             else:
                 self.confidence_label.setText("")
 
+    def _likely_text(self) -> str:
+        """Maia's guesses at the opponent's move, "" when there are none."""
+        likely = ", ".join(f"{san} {percent}" for _move, san, percent in self.controller.likely_moves()[:3])
+        return f"Likely moves: {likely}" if likely else ""
+
     def refresh_analysis(self) -> None:
         controller = self.controller
         info = controller.best_info or {}
@@ -689,7 +699,7 @@ class MainWindow(QMainWindow):
             self.eval_value.setStyleSheet(f"color: {TEXT_MUTED};")
             self.best_move_label.setText("—")
             self.best_move_uci.setText("")
-            self.pv_label.setText("")
+            self.pv_label.setText(self._likely_text())
             self.lines_label.hide()
             self.eval_bar.set_eval(0, None)
             return
@@ -728,6 +738,9 @@ class MainWindow(QMainWindow):
         else:
             self.eval_value.setText(format_eval(cp, mate))
             self.eval_value.setStyleSheet(f"color: {eval_colour(cp, mate)};")
+        if info.get("engine_kind") == "lc0":
+            # The bar keeps to Stockfish's scale, as on the overlay.
+            cp, mate = controller.bar_eval() or (None, None)
         self.eval_bar.set_eval(cp, mate)
 
         engine = info.get("engine") or controller.engine_name or "Engine"
@@ -756,7 +769,10 @@ class MainWindow(QMainWindow):
             self.best_move_uci.setText("")
 
         pv = info.get("pv") or []
-        if pv:
+        likely = self._likely_text()
+        if likely:
+            self.pv_label.setText(likely)
+        elif pv:
             try:
                 from .position import pv_san
 

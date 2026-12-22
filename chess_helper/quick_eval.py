@@ -214,18 +214,37 @@ class QuickEvaluator(QObject):
             engine = self._ensure_engine()
             if engine is None:
                 return None
-            info = engine.analyse(board, chess.engine.Limit(depth=depth, time=seconds))
+            # Two lines: the gap to the second-best move is what tells a
+            # "Great" (only) move from an ordinary best one.
+            infos = engine.analyse(board, chess.engine.Limit(depth=depth, time=seconds), multipv=2)
         except Exception as exc:
             log.info("Quick evaluation failed: %s", exc)
             self._close_engine()
             return None
-        score = info.get("score")
-        pv = info.get("pv") or []
-        if score is None:
+        if isinstance(infos, dict):
+            infos = [infos]
+        lines = []
+        for info in infos or ():
+            score = info.get("score")
+            pv = info.get("pv") or []
+            if score is None or not pv:
+                continue
+            white = score.white()
+            cp = None if white.is_mate() else white.score()
+            mate = white.mate() if white.is_mate() else None
+            lines.append((pv[0].uci(), cp, mate))
+        if not infos or infos[0].get("score") is None:
             return None
-        white = score.white()
+        white = infos[0]["score"].white()
         cp = None if white.is_mate() else white.score()
         mate = white.mate() if white.is_mate() else None
-        best = pv[0].uci() if pv else None
-        lines = [(best, cp, mate)] if best else []
-        return {"cp": cp, "mate": mate, "best": best, "depth": int(info.get("depth", 0) or 0), "lines": lines}
+        best = lines[0][0] if lines else None
+        pv = [m.uci() for m in (infos[0].get("pv") or ())][:60]
+        return {
+            "cp": cp,
+            "mate": mate,
+            "best": best,
+            "depth": int(infos[0].get("depth", 0) or 0),
+            "lines": lines,
+            "pv": pv,
+        }

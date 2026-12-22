@@ -245,6 +245,77 @@
     return anchor.last;
   }
 
+  // --------------------------------------------------------------- orientation
+  // Which colour the page shows at the bottom of the board: "white", "black"
+  // or null when it can't tell. Boards that print their coordinates as text
+  // give it away by where "1"/"8" and "a"/"h" sit, however the pieces stand;
+  // lichess and chess.com also mark a turned board with a class.
+  const COORD_CHARS = "12345678abcdefgh";
+
+  function labelRoot(rect) {
+    let root = anchor.el;
+    for (let i = 0; i < 4 && root.parentElement; i++) {
+      const parent = root.parentElement;
+      if (parent === document.body || parent === document.documentElement) break;
+      const r = rectOf(parent);
+      if (r[2] > rect[2] * 1.6 || r[3] > rect[3] * 1.6) break;
+      root = parent;
+    }
+    return root;
+  }
+
+  function labelsBottom(rect) {
+    const sq = rect[2] / 8;
+    const spots = {};
+    const root = labelRoot(rect);
+    const scopes = [root];
+    if (root.shadowRoot) scopes.push(root.shadowRoot);
+    if (anchor.el !== root && anchor.el.shadowRoot) scopes.push(anchor.el.shadowRoot);
+    for (const scope of scopes) {
+      for (const el of scope.querySelectorAll("*")) {
+        if (el.childElementCount) continue;
+        const text = (el.textContent || "").trim().toLowerCase();
+        if (text.length !== 1 || !COORD_CHARS.includes(text)) continue;
+        const b = el.getBoundingClientRect();
+        // Some sites give each label a box a whole square long (lichess).
+        if (!b.width || !b.height || b.width > 1.1 * sq || b.height > 1.1 * sq) continue;
+        const cx = b.left + b.width / 2;
+        const cy = b.top + b.height / 2;
+        if (cx < rect[0] - 0.7 * sq || cx > rect[0] + rect[2] + 0.7 * sq) continue;
+        if (cy < rect[1] - 0.7 * sq || cy > rect[1] + rect[3] + 0.7 * sq) continue;
+        (spots[text] ||= []).push([cx, cy]);
+      }
+    }
+    const at = (ch, k) => (spots[ch] ? spots[ch].reduce((s, p) => s + p[k], 0) / spots[ch].length : null);
+    let ranks = null;
+    let files = null;
+    const y1 = at("1", 1);
+    const y8 = at("8", 1);
+    if (y1 !== null && y8 !== null && Math.abs(y1 - y8) > 2 * sq) ranks = y1 > y8 ? "white" : "black";
+    const xa = at("a", 0);
+    const xh = at("h", 0);
+    if (xa !== null && xh !== null && Math.abs(xh - xa) > 2 * sq) files = xa < xh ? "white" : "black";
+    if (ranks && files && ranks !== files) return null;
+    return ranks || files;
+  }
+
+  function screenBottom(rect) {
+    if (!rect || !anchor || !anchor.el || !anchor.el.isConnected) return null;
+    try {
+      const fromLabels = labelsBottom(rect);
+      if (fromLabels) return fromLabels;
+      const el = anchor.el;
+      const cg = el.closest?.(".cg-wrap") || el.querySelector?.(".cg-wrap");
+      if (cg?.classList.contains("orientation-black")) return "black";
+      if (cg?.classList.contains("orientation-white")) return "white";
+      const cc = el.closest?.("wc-chess-board, chess-board") || el.querySelector?.("wc-chess-board, chess-board");
+      if (cc?.classList.contains("flipped")) return "black";
+    } catch {
+      // An odd page: the board image decides instead.
+    }
+    return null;
+  }
+
   // ------------------------------------------------------------------ watching
   function domTracking() {
     return !!(anchor && anchor.el && anchor.el.getElementsByTagName("*").length >= 8);
@@ -534,18 +605,36 @@
     }, parent);
   }
 
-  /** The grade of the last move: a disc at the top right of its square. */
+  /** The grade of the last move: a disc at the top right of its square,
+   * with the grade's icon (shapes in a 24 x 24 box, from lib/review.js). */
   function drawBadge(badge, board, parent) {
     const r = squareRect(badge.square, board, model.flipped);
     const radius = Math.max(8, r[2] * 0.2);
     const cx = r[0] + r[2] - radius * 0.55;
     const cy = r[1] + radius * 0.55;
     el("circle", { cx, cy, r: radius, fill: badge.color, stroke: "rgba(255,255,255,0.92)", "stroke-width": Math.max(1.2, radius * 0.12) }, parent);
-    const size = Math.max(6, radius * (badge.symbol.length < 2 ? 1.15 : 0.95));
+    if (Array.isArray(badge.icon) && badge.icon.length) {
+      const box = radius * 1.56;
+      const g = el("g", { transform: `translate(${cx - box / 2} ${cy - box / 2}) scale(${box / 24})`, fill: "#fff" }, parent);
+      for (const shape of badge.icon) {
+        if (shape[0] === "fill") el("path", { d: shape[1] }, g);
+        else if (shape[0] === "stroke") {
+          el("path", {
+            d: shape[1], fill: "none", stroke: "#fff", "stroke-width": shape[2],
+            "stroke-linecap": "round", "stroke-linejoin": "round",
+          }, g);
+        } else if (shape[0] === "rect") {
+          el("rect", { x: shape[1], y: shape[2], width: shape[3], height: shape[4], rx: shape[5], ry: shape[5] }, g);
+        }
+      }
+      return;
+    }
+    const symbol = badge.symbol || "";
+    const size = Math.max(6, radius * (symbol.length < 2 ? 1.15 : 0.95));
     const t = el("text", {
       x: cx, y: cy, "text-anchor": "middle", "dominant-baseline": "central", "font-size": size, "font-weight": 700, fill: "#fff",
     }, parent);
-    t.textContent = badge.symbol;
+    t.textContent = symbol;
   }
 
   /** Evaluation bar beside the board: left of it, or right when the board
@@ -752,7 +841,7 @@
         capturing = true;
         svg.style.visibility = "hidden";
         if (drawn) await frames(2);
-        return { rect, viewport: viewport() };
+        return { rect, viewport: viewport(), bottom: screenBottom(rect) };
       }
       case "endCapture":
         capturing = false;

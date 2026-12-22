@@ -31,6 +31,7 @@ export const SOUND_EVENTS = {
   game_over: ["Game over", "alert-01"],
   hotkey: ["Shortcut pressed", "none"],
   mistake: ["You made a mistake or blunder", "none"],
+  opponent_mistake: ["Opponent made a mistake or blunder", "none"],
 };
 
 export const HINT_MODES = ["off", "piece", "tactic"];
@@ -125,8 +126,11 @@ export function defaultConfig() {
       // off = arrows as usual; piece = only light up the piece to move;
       // tactic = only say whether there is a tactic (no move shown).
       hint_mode: "off",
-      // Grade badge (best, good, mistake...) on the last move: off | mine | both.
-      move_feedback: "mine",
+      // Grade badge (best, good, mistake...) on the last move:
+      // off | mine (your moves) | both (yours and the opponent's).
+      move_feedback: "both",
+      // 2 = configs still on the old "mine" default were moved to "both" once.
+      feedback_version: 2,
       // Name of the opening under the board.
       show_opening: true,
     },
@@ -201,6 +205,10 @@ export function sanitize(data) {
   }
   cfg.overlay.hint_mode = HINT_MODES.includes(o.hint_mode) ? o.hint_mode : d.overlay.hint_mode;
   cfg.overlay.move_feedback = FEEDBACK_MODES.includes(o.move_feedback) ? o.move_feedback : d.overlay.move_feedback;
+  // 26.3.0 graded only your own moves by default. Rating the opponent's
+  // moves too is the default now; "My moves" chosen again afterwards is kept.
+  if (o.feedback_version !== 2 && cfg.overlay.move_feedback === "mine") cfg.overlay.move_feedback = "both";
+  cfg.overlay.feedback_version = 2;
 
   cfg.recognition.score_threshold = num(r.score_threshold, d.recognition.score_threshold, 0.4, 0.95, false);
   cfg.recognition.cluster_threshold = num(r.cluster_threshold, d.recognition.cluster_threshold, 0.8, 0.995, false);

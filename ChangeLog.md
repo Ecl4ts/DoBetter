@@ -2,6 +2,41 @@
 
 DoBetter shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
 
+## Unreleased
+
+### Engines
+- **Leela Chess Zero (Lc0).** DoBetter can now play with Lc0, a neural-network engine that runs on your graphics card (any card with DirectX 12). Press **Download…** under Settings → Engine → *Lc0* to install it, and pick a small, medium or large network. Lc0 uses your think time and ignores the depth setting. Its first answer after a start takes a few seconds, because the network has to load.
+- **Maia.** Maia plays like people of a chosen Lichess rating, from 1100 to 1900. Pick it as the engine and DoBetter shows the move your opponent will likely play, with how likely it is. A game review shows what a player of that rating would most likely have played. Your own moves still come from the first engine in your order.
+- **Choose the engine.** Settings → Engine has one list for all of them: *Auto (my order)*, *Stockfish*, *Lc0*, *Maia* and *Built-in*.
+- **Engine priority.** Drag Stockfish, Lc0 and the built-in engine into the order you want. The top one is tried first, and the next takes over if it isn't installed or fails; the window says so when that happens.
+- The eval bar, the move grades and the review's accuracy still come from Stockfish, so they stay comparable whichever engine you use. If Stockfish isn't installed, the eval bar shows Lc0's score.
+- These engines are in the desktop app only. The browser extension keeps using Stockfish.
+
+### Move grades
+- **All ten grades, with icons.** Moves are now graded **Brilliant**, **Great**, **Best**, **Excellent**, **Good**, **Book**, **Inaccuracy**, **Mistake**, **Miss** or **Blunder**. Badges, the review's counts, its move list and its graph show an icon for each grade instead of a letter.
+- **Brilliant** is a sound sacrifice: the best move (or close to it) that gives up material the opponent can take. **Great** is the only good move: Stockfish's choice when every other move is clearly worse. **Miss** is letting a short forced mate go, or handing back what the opponent's mistake just gave you, without losing the game.
+- **A move that allows a forced mate is a Blunder,** even when you are far ahead. Before, a move that let the opponent mate could be graded Good or even Best, because a big lead looked almost the same as a lost position after it. When you are being mated anyway, only hurrying the mate costs.
+- The review and the move badges now ask Stockfish for its two best lines, which the Great grade needs.
+
+### Move feedback
+- **The opponent's moves are rated too.** After the opponent moves, a badge on its square grades it from Brilliant to Blunder, and the panel says so, for example "Opponent: f6 · Blunder — e5 was best". This is now the default (*My moves and the opponent's*); choose *Only my moves* under Settings → Overlay → *Move feedback* (Settings → Practice in the extension) to go back.
+- **Opponent blunder sound.** Settings → Sounds → *Opponent made a mistake or blunder* can play a sound when the opponent slips. Off by default.
+
+### Look
+- **Chess-piece texture.** The windows have a faint, widely spaced pattern of tiny chess pieces, like the small symbols moulded into a PlayStation 5 controller. Buttons, text fields and the board stay plain. The extension's panel has it too.
+
+### Fixes
+- **Which side is at the bottom, in any position.** DoBetter used to tell whose side of the board faced you from how the pieces stood, which says little in an endgame where kings and pawns have wandered, and could even turn the board back and forth. It now reads the board's own coordinates (the a–h and 1–8 along its edges) and, in the extension, asks the page which way the board is turned. These decide either way whenever they can be read; a piece standing on a labelled square doesn't change how its label reads, and a label that can't be made out is left out rather than guessed. Boards without coordinates are judged from the pawns, and the pieces turn such a board only once.
+- **Your own choice is kept.** After you pick the colour at the bottom in Board setup, or turn the board with **Flip** (**Flip board** in the extension), DoBetter no longer turns it back. It follows again once the site turns its board.
+- **The next game after a checkmate is picked up.** When a game or puzzle ended in mate and the next one appeared, DoBetter could keep showing the old final position and "Checkmate", because most squares (the empty ones) still matched it. Now a finished game gives way as soon as the board plainly shows other pieces, and the new game is read with you to move (the starting position always with White to move). In the extension too.
+- **A position where one king is in check is picked up whichever side was set to move.** A new game or puzzle that opens with a check (for example, a pawn push against the king) was refused when the side to move left over from the last game was the wrong one, and DoBetter only said "Needs labelling" with 0 squares unrecognised. The king in check now decides whose move it is. When every square is read but the position still can't happen, DoBetter now says why. The extension does the same.
+- **Pieces on a board shown with Black at the bottom are read the right way up.** DoBetter turns such a board round to read it, which stood the pieces on their heads, and the piece reader then took pieces such as white pawns for rooks. It now reads each piece the way it stands on screen, wrong pieces it learned that way are put right as it sees them again, and Board setup shows the pieces upright. The extension does the same.
+- **Boards with a menu bar right above them are found properly.** In games such as RoChess, the board's dark frame runs into the menu bar above it, and Detect took both as the board: a tall box whose squares were half a square off from the pieces. Detect now only takes a square board and looks for it inside the box, a box saved that way is put right the next time DoBetter starts, and a small board picture in a pop-up over the board no longer replaces the board. The extension fits its board to the squares the same way.
+- **The extension's Settings button works again.** The main page stayed on screen and Settings opened far below it, so it looked like nothing had happened. Settings now takes the main page's place.
+- **Board setup picks the side for you.** When the board has coordinates, the Board setup window selects the colour at the bottom and the side you play.
+- **A forced mate no longer drops to an ordinary score.** Stockfish only shows a mate once its search reaches it, so after each move the eval bar briefly showed a score like 10.5 instead of M11. Once a mate is found, the bar and the best move's score now keep it, counting down, for as long as the game follows the mating line. The bar shows the new search's score again if the winning side plays a different move.
+- The desktop app no longer shows Stockfish's provisional scores, which it gives while it checks a move again during a search. The extension already left them out.
+
 ## 26.3.0 — 2026-12-12
 
 ### Game review

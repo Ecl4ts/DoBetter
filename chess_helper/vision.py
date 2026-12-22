@@ -91,6 +91,9 @@ class CellFeature:
 class ExtractedBoard:
     features: list[CellFeature]
     image: np.ndarray
+    # The image was turned round to put White at the bottom, and the squares'
+    # thumbnails turned back to the way the pieces stand on screen.
+    upside_down: bool = False
 
     def occupied(self) -> list[CellFeature]:
         return [f for f in self.features if f.occupancy > 0.0]
@@ -146,7 +149,7 @@ def similarity(a: CellFeature, b: CellFeature) -> float:
     return 0.46 * shape + 0.28 * edge + 0.12 * colour + 0.14 * lum
 
 
-def extract_cell(cell: np.ndarray, index: int) -> CellFeature:
+def extract_cell(cell: np.ndarray, index: int, upside_down: bool = False) -> CellFeature:
     h, w = cell.shape[:2]
     margin = max(3, int(min(h, w) * 0.09))
     crop = cell[margin : h - margin, margin : w - margin]
@@ -234,20 +237,33 @@ def extract_cell(cell: np.ndarray, index: int) -> CellFeature:
         lum=lum,
         occupancy=mask_ratio,
         edge_energy=edge_energy,
-        thumb=cv2.resize(cell, (96, 96), interpolation=cv2.INTER_AREA),
+        thumb=_thumb(cell, upside_down),
     )
+
+
+def _thumb(cell: np.ndarray, upside_down: bool) -> np.ndarray:
+    """The square as it looks on screen, pieces standing upright."""
+    if upside_down:
+        cell = cv2.rotate(cell, cv2.ROTATE_180)
+    return cv2.resize(cell, (96, 96), interpolation=cv2.INTER_AREA)
 
 
 def extract_board(
     board_rgb: np.ndarray,
     canvas: int = 512,
     previous: "ExtractedBoard | None" = None,
+    upside_down: bool = False,
 ) -> ExtractedBoard:
     """Describe all 64 squares.
 
     With ``previous`` (the last board read from the same area), squares whose
     pixels are unchanged reuse their earlier feature, so a scan after a move
     only re-analyses the handful of squares that actually changed.
+
+    ``upside_down`` says ``board_rgb`` was turned round to put White at the
+    bottom (the board is shown with Black at the bottom), which stands its
+    pieces on their heads. The thumbnails, which the piece model reads and
+    Board setup shows, are turned back upright; the template features are not.
     """
     size = board_rgb.shape[0]
     cell = size / 8.0
@@ -256,6 +272,7 @@ def extract_board(
         and previous.image is not None
         and previous.image.shape == board_rgb.shape
         and len(previous.features) == 64
+        and previous.upside_down == upside_down
     )
     features: list[CellFeature] = []
     for r in range(8):
@@ -269,8 +286,8 @@ def extract_board(
             if reuse and np.array_equal(square, previous.image[y0:y1, x0:x1]):
                 features.append(previous.features[index])
             else:
-                features.append(extract_cell(square, index))
-    return ExtractedBoard(features=features, image=board_rgb)
+                features.append(extract_cell(square, index, upside_down))
+    return ExtractedBoard(features=features, image=board_rgb, upside_down=upside_down)
 
 
 def square_for_index(index: int) -> int:
@@ -732,6 +749,59 @@ def orientation_score(labels: list[str | None]) -> tuple[float, int]:
     if weight_sum <= 0:
         return 0.0, 0
     return total / weight_sum, pieces
+
+
+def pawn_orientation_score(labels: list[str | None]) -> float:
+    """Pawn-structure evidence that a read is upside down (> 0) or not (< 0).
+
+    Pawns only move forward, so where a white and a black pawn share a file
+    the white one is nearly always below the black one (two points when they
+    block each other, one otherwise), and a pawn still on its first square
+    stands on the second row from its own side (half a point). This holds in
+    endgames, where the other pieces have wandered and their height says
+    little. ``labels`` is in canonical image order, as for
+    :func:`orientation_score`.
+    """
+    score = 0.0
+    files: dict[int, tuple[list[int], list[int]]] = {}
+    for index, label in enumerate(labels):
+        if label not in ("P", "p"):
+            continue
+        row, col = divmod(index, 8)
+        if row in (0, 7):
+            continue  # no pawn can stand there: a misread
+        whites, blacks = files.setdefault(col, ([], []))
+        if label == "P":
+            whites.append(row)
+            score += -0.5 if row == 6 else 0.5 if row == 1 else 0.0
+        else:
+            blacks.append(row)
+            score += -0.5 if row == 1 else 0.5 if row == 6 else 0.0
+    for whites, blacks in files.values():
+        for w in whites:
+            for b in blacks:
+                weight = 2.0 if abs(w - b) == 1 else 1.0
+                score += weight if w < b else -weight
+    return score
+
+
+def pieces_look_upside_down(labels: list[str | None]) -> bool:
+    """Whether a read seems to show the board from the other side, judged
+    from the pieces alone (when the coordinates can't be read).
+
+    The pawns decide when they say something clear; the height of the
+    pieces only tips it with enough material on the board and no pawn
+    evidence against it.
+    """
+    height, pieces = orientation_score(labels)
+    pawns = pawn_orientation_score(labels)
+    if pawns >= 2.0:
+        return height > -0.5
+    if pawns < 0.0:
+        return False
+    if pawns >= 1.0:
+        return pieces >= 4 and height >= 0.5
+    return pieces >= 6 and height >= 1.0
 
 
 def start_position_upside_down(features: list[CellFeature]) -> bool:

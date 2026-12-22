@@ -86,6 +86,16 @@ def build_board_from_classification(
 
     if not error:
         status = board.status()
+        if status & chess.STATUS_OPPOSITE_CHECK:
+            # The side in check has to be the side to move, so the given side
+            # (often left over from the last game, e.g. a puzzle that opens
+            # with the opponent's checking move) is wrong, not the read.
+            board.turn = not board.turn
+            if board.status() == chess.STATUS_VALID:
+                turn = board.turn
+                status = chess.STATUS_VALID
+            else:
+                board.turn = not board.turn
         if status != chess.STATUS_VALID:
             error = describe_status(status)
 

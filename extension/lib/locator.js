@@ -88,13 +88,19 @@ export function gridScore(warped) {
   return Math.max(0, grid - 1) * 1.4 + colourScore * 1.8 + Math.min(0.5, edgeDensity * 4);
 }
 
-function fitLines(profile, start, step, search) {
+function smoothProfile(profile) {
   const n = profile.length;
   const prof = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     // np.convolve(mode="same") with a symmetric kernel, zero padded.
     prof[i] = 0.5 * profile[i] + 0.25 * (i > 0 ? profile[i - 1] : 0) + 0.25 * (i < n - 1 ? profile[i + 1] : 0);
   }
+  return prof;
+}
+
+function fitLines(profile, start, step, search) {
+  const n = profile.length;
+  const prof = smoothProfile(profile);
   let best = [start, step, -1];
   for (let ds = -1.5; ds <= 1.5001; ds += 0.125) {
     const s = step + ds;
@@ -111,6 +117,77 @@ function fitLines(profile, start, step, search) {
     }
   }
   return best;
+}
+
+/** Best [offset, step, score] for 7 evenly spaced grid lines, the board's
+ * edge anywhere from ``lo`` to ``hi`` and the step from ``sLo`` to ``sHi``. */
+function fitLinesRange(profile, lo, hi, sLo, sHi) {
+  const n = profile.length;
+  const prof = smoothProfile(profile);
+  let best = [lo, sLo, -1];
+  const x0Lo = Math.floor(lo);
+  const x0Hi = Math.ceil(hi);
+  if (x0Hi < x0Lo || sHi < sLo) return best;
+  const count = Math.floor((sHi - sLo) / 0.125 + 1e-9) + 1;
+  for (let i = 0; i < count; i++) {
+    const s = sLo + i * 0.125;
+    if (s <= 4) continue;
+    for (let x0 = x0Lo; x0 <= x0Hi; x0++) {
+      const first = roundHalfEvenInt(x0 + s);
+      const last = roundHalfEvenInt(x0 + 7 * s);
+      if (first < 0 || last >= n) continue;
+      let score = 0;
+      for (let k = 1; k <= 7; k++) score += prof[roundHalfEvenInt(x0 + k * s)];
+      score /= 7;
+      if (score > best[2]) best = [x0, s, score];
+    }
+  }
+  return best;
+}
+
+/** Near enough square that only the grid snap needs to even it out. */
+function isSquare(w, h) {
+  return Math.abs(w - h) <= Math.max(8, 0.03 * Math.max(w, h));
+}
+
+/**
+ * How plainly every file and rank in ``rect`` alternates light and dark
+ * squares: the weakest of the sixteen. A square one row or file off the board
+ * has a strip of page in place of a file or rank, which does not.
+ */
+function alternation(image, rect) {
+  const gray = grayU8(resizeArea(warpBoard(image, rect), 256, 256)).data;
+  const cell = 32;
+  // Near each square's corners, where pieces seldom reach.
+  const vals = new Float64Array(64);
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const patches = [];
+      for (const a of [3, 23]) {
+        for (const b of [3, 23]) {
+          let sum = 0;
+          for (let yy = 0; yy < 6; yy++) {
+            for (let xx = 0; xx < 6; xx++) sum += gray[(r * cell + a + yy) * 256 + f * cell + b + xx];
+          }
+          patches.push(sum / 36);
+        }
+      }
+      vals[r * 8 + f] = median(patches);
+    }
+  }
+  let weakest = Infinity;
+  for (let i = 0; i < 8; i++) {
+    for (const along of [(j) => [i, j], (j) => [j, i]]) {
+      const even = [];
+      const odd = [];
+      for (let j = 0; j < 8; j++) {
+        const [r, f] = along(j);
+        ((r + f) % 2 === 0 ? even : odd).push(vals[r * 8 + f]);
+      }
+      weakest = Math.min(weakest, Math.abs(median(even) - median(odd)));
+    }
+  }
+  return weakest;
 }
 
 function roundHalfEvenInt(x) {
@@ -160,14 +237,35 @@ export function refineBoardRect(image, rect, search = 10) {
     return out;
   };
 
-  const step = (w + h) / 16;
-  const inset = Math.trunc(step);
-  let cols = columnProfile(y + inset, h - 2 * inset);
-  let [fx, sx, scoreX] = fitLines(cols, x, w / 8, search);
-  const rows = rowProfile(roundHalfEvenInt(fx) + inset, roundHalfEvenInt(8 * sx) - 2 * inset);
-  const [fy, sy, scoreY] = fitLines(rows, y, h / 8, search);
-  cols = columnProfile(roundHalfEvenInt(fy) + inset, roundHalfEvenInt(8 * sy) - 2 * inset);
-  [fx, sx, scoreX] = fitLines(cols, x, w / 8, search);
+  let cols, rows, fx, sx, scoreX, fy, sy, scoreY;
+  if (isSquare(w, h)) {
+    const step = (w + h) / 16;
+    const inset = Math.trunc(step);
+    cols = columnProfile(y + inset, h - 2 * inset);
+    [fx, sx, scoreX] = fitLines(cols, x, w / 8, search);
+    rows = rowProfile(roundHalfEvenInt(fx) + inset, roundHalfEvenInt(8 * sx) - 2 * inset);
+    [fy, sy, scoreY] = fitLines(rows, y, h / 8, search);
+    cols = columnProfile(roundHalfEvenInt(fy) + inset, roundHalfEvenInt(8 * sy) - 2 * inset);
+    [fx, sx, scoreX] = fitLines(cols, x, w / 8, search);
+  } else {
+    // Not square: the rectangle also holds something beside the board (a
+    // menu bar, an evaluation bar). The board is no bigger than the short side
+    // and may sit anywhere along the long one.
+    const step = Math.min(w, h) / 8;
+    const sLo = step * 0.9;
+    const sHi = step + 1.5;
+    const inset = Math.trunc(step);
+    const xLo = x - search;
+    const xHi = x + w - 8 * sLo + search;
+    const yLo = y - search;
+    const yHi = y + h - 8 * sLo + search;
+    cols = columnProfile(y + inset, h - 2 * inset);
+    [fx, sx, scoreX] = fitLinesRange(cols, xLo, xHi, sLo, sHi);
+    rows = rowProfile(roundHalfEvenInt(fx) + inset, roundHalfEvenInt(8 * sx) - 2 * inset);
+    [fy, sy, scoreY] = fitLinesRange(rows, yLo, yHi, Math.max(sLo, sx - 1), Math.min(sHi, sx + 1));
+    cols = columnProfile(roundHalfEvenInt(fy) + inset, roundHalfEvenInt(8 * sy) - 2 * inset);
+    [fx, sx, scoreX] = fitLinesRange(cols, xLo, xHi, Math.max(sLo, sy - 1), Math.min(sHi, sy + 1));
+  }
 
   const contrast = (profile, x0, s, score) => {
     const lo = Math.max(0, Math.trunc(x0));
@@ -184,5 +282,27 @@ export function refineBoardRect(image, rect, search = 10) {
   nx = Math.max(0, Math.min(nx, W - side));
   ny = Math.max(0, Math.min(ny, H - side));
   if (side < 64 || side > W || side > H) return null;
+  if (!isSquare(w, h)) {
+    // Seven lines a square apart also fit a square or two further along, with
+    // the board's own edge standing in for a line. Of the shifts that stay
+    // inside the rectangle, keep the one whose every file and rank alternates.
+    let best = [nx, ny];
+    let bestScore = alternation(image, [nx, ny, side, side]);
+    for (let dy = -7; dy <= 7; dy++) {
+      for (let dx = -7; dx <= 7; dx++) {
+        if (!dx && !dy) continue;
+        const cx = roundHalfEvenInt(nx + dx * s);
+        const cy = roundHalfEvenInt(ny + dy * s);
+        if (cx < Math.max(0, x - search) || cx + side > Math.min(W, x + w + search)) continue;
+        if (cy < Math.max(0, y - search) || cy + side > Math.min(H, y + h + search)) continue;
+        const score = alternation(image, [cx, cy, side, side]);
+        if (score > bestScore) {
+          best = [cx, cy];
+          bestScore = score;
+        }
+      }
+    }
+    [nx, ny] = best;
+  }
   return [nx, ny, side, side];
 }

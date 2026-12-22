@@ -8,7 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-import { crop } from "../lib/imgproc.js";
+import { crop, rotate180 } from "../lib/imgproc.js";
 import { canonicalBoard, gridScore, refineBoardRect, warpBoard } from "../lib/locator.js";
 import { AutoPieceIdentifier, PieceModel, cellChannels } from "../lib/pieceid.js";
 import {
@@ -74,6 +74,20 @@ for (const stem of ["start", "middlegame", "flipped"]) {
     assert.ok(Math.abs(score - meta.grid_score) < 0.02, `grid ${score} vs ${meta.grid_score}`);
     const area = crop(screen, ...meta.refine.area);
     assert.deepEqual(refineBoardRect(area, meta.refine.nudged), meta.refine.result);
+  });
+
+  test(`${stem}: a box that also holds a bar beside the board snaps onto the board`, () => {
+    // The same boxes give the board's exact rectangle in the desktop app.
+    const [x, y, s] = meta.rect;
+    const [w] = meta.screen;
+    const boxes = {
+      "menu bar above": [x - 6, y - 50, s + 10, s + 56],
+      "panel to the right": [x - 4, y - 3, Math.min(w - x + 4, s + 190), s + 6],
+      "panel to the left": [x - 120, y + 2, s + 118, s - 4],
+    };
+    for (const [name, box] of Object.entries(boxes)) {
+      assert.deepEqual(refineBoardRect(screen, box), meta.rect, name);
+    }
   });
 
   // Feature extraction runs on the Python warp so it is tested on its own.
@@ -153,3 +167,41 @@ for (const stem of ["start", "middlegame", "flipped"]) {
     assert.deepEqual(second.cells.map((c) => c.label), classification.cells.map((c) => c.label));
   });
 }
+
+test("a board shown with Black at the bottom gets upright square pictures", () => {
+  // The flipped fixture's board image is turned round (White at the bottom),
+  // so its pieces stand on their heads; the piece model was trained on
+  // upright pieces and misreads them (white pawns as rooks on RoChess).
+  const { meta, array } = loadFixture("flipped");
+  const warped = { width: 512, height: 512, channels: 3, data: Uint8ClampedArray.from(array("warped")) };
+  const plain = extractBoard(warped);
+  const upright = extractBoard(warped, null, true);
+  assert.equal(upright.upsideDown, true);
+  assert.equal(plain.upsideDown, false);
+  for (let i = 0; i < 64; i++) {
+    const a = plain.features[i];
+    const b = upright.features[i];
+    // Template features stay as they were, so saved templates keep matching.
+    assert.deepEqual([...b.vector()], [...a.vector()], `vector ${i}`);
+    assert.equal(b.occupancy, a.occupancy);
+    if (!a.thumb) continue;
+    // The picture is the same square turned round.
+    assert.ok(maxAbs(b.thumb.data, rotate180(a.thumb).data) <= 2, `thumb ${i}`);
+  }
+  const before = new AutoPieceIdentifier(model).identify(plain);
+  const after = new AutoPieceIdentifier(model).identify(upright);
+  const want = meta.fen.split(" ")[0];
+  const fen = (labels) =>
+    Array.from({ length: 8 }, (_, r) =>
+      labels.slice(r * 8, r * 8 + 8).map((l) => l ?? "1").join("").replace(/1+/g, (m) => String(m.length)),
+    ).join("/");
+  assert.equal(fen(after.labels), want);
+  assert.ok(after.confidence > 0.9, `confidence ${after.confidence}`);
+  assert.ok(after.confidence > before.confidence + 0.1, `${after.confidence} vs ${before.confidence}`);
+  // A read from the other orientation is never reused for unchanged squares.
+  const again = extractBoard(warped, upright, false);
+  assert.equal(again.upsideDown, false);
+  assert.ok(again.features.every((f, i) => f !== upright.features[i]));
+  const same = extractBoard(warped, upright, true);
+  assert.ok(same.features.every((f, i) => f === upright.features[i]));
+});

@@ -178,6 +178,45 @@ def _grid_score(warped: np.ndarray) -> float:
     )
 
 
+def _alternation(image_rgb: np.ndarray, rect: tuple[int, int, int, int]) -> float:
+    """How plainly every file and rank in ``rect`` alternates light and dark
+    squares: the weakest of the sixteen. A square one row or file off the
+    board has a strip of page in place of a file or rank, which does not."""
+    warped = cv2.resize(warp_board(image_rgb, rect), (256, 256), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(warped, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    cell = 32
+    # Near each square's corners, where pieces seldom reach.
+    vals = np.zeros((8, 8), np.float64)
+    for r in range(8):
+        for f in range(8):
+            y0, x0 = r * cell, f * cell
+            patches = [float(gray[y0 + a : y0 + a + 6, x0 + b : x0 + b + 6].mean()) for a in (3, 23) for b in (3, 23)]
+            vals[r, f] = float(np.median(patches))
+    even = (np.add.outer(np.arange(8), np.arange(8)) % 2) == 0
+    weakest = float("inf")
+    for i in range(8):
+        for line, mask in ((vals[i, :], even[i, :]), (vals[:, i], even[:, i])):
+            weakest = min(weakest, abs(float(np.median(line[mask])) - float(np.median(line[~mask]))))
+    return weakest
+
+
+def _is_square(w: float, h: float) -> bool:
+    """Near enough square that only the grid snap needs to even it out."""
+    return abs(w - h) <= max(8.0, 0.03 * max(w, h))
+
+
+def _square_variants(rect: tuple[int, int, int, int], count: int = 5) -> list[tuple[int, int, int, int]]:
+    """Squares of the short side, slid along the long side of ``rect``."""
+    x, y, w, h = rect
+    side = min(w, h)
+    slack = abs(w - h)
+    out: list[tuple[int, int, int, int]] = []
+    for i in range(count):
+        off = int(round(slack * i / (count - 1)))
+        out.append((x + off, y, side, side) if w > h else (x, y + off, side, side))
+    return out
+
+
 def detect_board(image_rgb: np.ndarray) -> Detection | None:
     """Best-effort screen-wide chessboard detector.
 
@@ -212,29 +251,47 @@ def detect_board(image_rgb: np.ndarray) -> Detection | None:
     candidates = [(k[0] * 4, k[1] * 4, k[2] * 4, k[3] * 4) for k in unique]
     candidates.sort(key=lambda r: r[2] * r[3], reverse=True)
 
-    best: Detection | None = None
-    for x, y, ww, hh in candidates[:40]:
-        crop = small[y : y + hh, x : x + ww]
-        if crop.size == 0:
-            continue
-        warped = cv2.resize(crop, (256, 256), interpolation=cv2.INTER_AREA)
-        score = _grid_score(warped)
-        if best is None or score > best.score:
-            best = Detection(
-                rect=(
-                    int(round(x / scale)),
-                    int(round(y / scale)),
-                    int(round(ww / scale)),
-                    int(round(hh / scale)),
-                ),
-                score=score,
-            )
+    # A board is square. An outline that also takes in something attached to
+    # the board (a menu bar above it, an evaluation bar beside it) is not, and
+    # stretched to a square it misplaces every row; so only squares are
+    # scored, slid along such an outline.
+    def full(r: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        return (
+            int(round(r[0] / scale)),
+            int(round(r[1] / scale)),
+            int(round(r[2] / scale)),
+            int(round(r[3] / scale)),
+        )
+
+    best: tuple[float, tuple[int, int, int, int], tuple[int, int, int, int]] | None = None
+    for cand in candidates[:40]:
+        x, y, ww, hh = cand
+        options = [cand] if _is_square(ww, hh) else _square_variants(cand)
+        for rx, ry, rw, rh in options:
+            crop = small[ry : ry + rh, rx : rx + rw]
+            if crop.size == 0:
+                continue
+            warped = cv2.resize(crop, (256, 256), interpolation=cv2.INTER_AREA)
+            score = _grid_score(warped)
+            if best is None or score > best[0]:
+                best = (score, cand, (rx, ry, rw, rh))
 
     # Keep the threshold permissive; the caller previews the result and the
     # user can always select manually.
-    if best and best.score >= 2.2:
-        return best
-    return None
+    if best is None or best[0] < 2.2:
+        return None
+    score, cand, square = best
+    rect = full(square)
+    if square != cand:
+        # The squares slid along the outline are only so many steps apart;
+        # find the grid itself anywhere inside the outline.
+        try:
+            refined = refine_board_rect(image_rgb, full(cand))
+        except Exception:
+            refined = None
+        if refined is not None:
+            rect = tuple(int(v) for v in refined)
+    return Detection(rect=rect, score=score)
 
 
 def annotate_board(warped: np.ndarray, highlight: tuple[int, int] | None = None) -> np.ndarray:
@@ -287,6 +344,32 @@ def _fit_lines(profile: np.ndarray, start: float, step: float, search: int) -> t
     return best
 
 
+def _fit_lines_range(profile: np.ndarray, lo: float, hi: float, s_lo: float, s_hi: float) -> tuple[float, float, float]:
+    """Best (offset, step, score) for 7 evenly spaced grid lines, the board's
+    edge anywhere from ``lo`` to ``hi`` and the step from ``s_lo`` to ``s_hi``."""
+    kernel = np.array([0.25, 0.5, 0.25], dtype=np.float32)
+    prof = np.convolve(profile, kernel, mode="same").astype(np.float64)
+    n = len(prof)
+    ks = np.arange(1, 8, dtype=np.float64)
+    x0s = np.arange(int(np.floor(lo)), int(np.ceil(hi)) + 1, dtype=np.float64)
+    best = (float(lo), float(s_lo), -1.0)
+    if x0s.size == 0 or s_hi < s_lo:
+        return best
+    for i in range(int((s_hi - s_lo) / 0.125 + 1e-9) + 1):
+        s = s_lo + i * 0.125
+        if s <= 4:
+            continue
+        pos = np.rint(x0s[:, None] + ks[None, :] * s).astype(int)
+        ok = (pos[:, 0] >= 0) & (pos[:, -1] < n)
+        if not ok.any():
+            continue
+        scores = np.where(ok, prof[np.clip(pos, 0, n - 1)].sum(axis=1) / 7.0, -1.0)
+        j = int(np.argmax(scores))
+        if scores[j] > best[2]:
+            best = (float(x0s[j]), float(s), float(scores[j]))
+    return best
+
+
 def refine_board_rect(
     image_rgb: np.ndarray,
     rect: tuple[int, int, int, int] | list[int],
@@ -318,17 +401,33 @@ def refine_board_rect(
         right = min(W, left + width)
         return gy[:, left:right].mean(axis=1) if right > left else np.zeros(H, np.float32)
 
-    step = (w + h) / 16.0
-    # Restrict each profile to the middle of the board so the frame around
-    # it (and coordinates drawn outside) cannot dominate.
-    inset = int(step)
-    cols = column_profile(y + inset, h - 2 * inset)
-    fx, sx, score_x = _fit_lines(cols, float(x), w / 8.0, search)
-    rows = row_profile(int(round(fx)) + inset, int(round(8 * sx)) - 2 * inset)
-    fy, sy, score_y = _fit_lines(rows, float(y), h / 8.0, search)
-    # Re-fit columns over the refined vertical extent.
-    cols = column_profile(int(round(fy)) + inset, int(round(8 * sy)) - 2 * inset)
-    fx, sx, score_x = _fit_lines(cols, float(x), w / 8.0, search)
+    if _is_square(w, h):
+        step = (w + h) / 16.0
+        # Restrict each profile to the middle of the board so the frame around
+        # it (and coordinates drawn outside) cannot dominate.
+        inset = int(step)
+        cols = column_profile(y + inset, h - 2 * inset)
+        fx, sx, score_x = _fit_lines(cols, float(x), w / 8.0, search)
+        rows = row_profile(int(round(fx)) + inset, int(round(8 * sx)) - 2 * inset)
+        fy, sy, score_y = _fit_lines(rows, float(y), h / 8.0, search)
+        # Re-fit columns over the refined vertical extent.
+        cols = column_profile(int(round(fy)) + inset, int(round(8 * sy)) - 2 * inset)
+        fx, sx, score_x = _fit_lines(cols, float(x), w / 8.0, search)
+    else:
+        # Not square: the rectangle also holds something beside the board (a
+        # menu bar, an evaluation bar). The board is no bigger than the short
+        # side and may sit anywhere along the long one.
+        step = min(w, h) / 8.0
+        s_lo, s_hi = step * 0.9, step + 1.5
+        inset = int(step)
+        x_lo, x_hi = x - search, x + w - 8 * s_lo + search
+        y_lo, y_hi = y - search, y + h - 8 * s_lo + search
+        cols = column_profile(y + inset, h - 2 * inset)
+        fx, sx, score_x = _fit_lines_range(cols, x_lo, x_hi, s_lo, s_hi)
+        rows = row_profile(int(round(fx)) + inset, int(round(8 * sx)) - 2 * inset)
+        fy, sy, score_y = _fit_lines_range(rows, y_lo, y_hi, max(s_lo, sx - 1.0), min(s_hi, sx + 1.0))
+        cols = column_profile(int(round(fy)) + inset, int(round(8 * sy)) - 2 * inset)
+        fx, sx, score_x = _fit_lines_range(cols, x_lo, x_hi, max(s_lo, sy - 1.0), min(s_hi, sy + 1.0))
 
     # The grid must stand out clearly from the rest of the profile.
     def contrast(profile: np.ndarray, x0: float, s: float, score: float) -> float:
@@ -350,4 +449,25 @@ def refine_board_rect(
     ny = max(0, min(ny, H - side))
     if side < 64 or side > W or side > H:
         return None
+    if not _is_square(w, h):
+        # Seven lines a square apart also fit a square or two further along,
+        # with the board's own edge standing in for a line. Of the shifts
+        # that stay inside the rectangle, keep the one whose every file and
+        # rank alternates.
+        best = (nx, ny)
+        best_score = _alternation(image_rgb, (nx, ny, side, side))
+        for dy in range(-7, 8):
+            for dx in range(-7, 8):
+                if dx == 0 and dy == 0:
+                    continue
+                cx = int(round(nx + dx * s))
+                cy = int(round(ny + dy * s))
+                if cx < max(0, x - search) or cx + side > min(W, x + w + search):
+                    continue
+                if cy < max(0, y - search) or cy + side > min(H, y + h + search):
+                    continue
+                score = _alternation(image_rgb, (cx, cy, side, side))
+                if score > best_score:
+                    best, best_score = (cx, cy), score
+        nx, ny = best
     return (nx, ny, side, side)

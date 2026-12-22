@@ -7,18 +7,20 @@ priority while the window is open.
 """
 from __future__ import annotations
 
+import html
 import logging
 from pathlib import Path
 from typing import Optional
 
 import chess
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -29,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import review
+from . import grade_icons, review
 from .quick_eval import REVIEW
 from .review import GameRecord, eval_key, final_win_percent, grade_move, white_win
 from .theme import make_button
@@ -52,7 +54,7 @@ class EvalGraph(QWidget):
         self.setMinimumHeight(130)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._points: list[Optional[float]] = []
-        self._marks: dict[int, str] = {}
+        self._marks: dict[int, str] = {}  # position index -> grade
         self._selected: Optional[int] = None
 
     def set_data(self, points: list[Optional[float]], marks: dict[int, str]) -> None:
@@ -104,13 +106,17 @@ class EvalGraph(QWidget):
             x = self._x(plot, self._selected)
             painter.setPen(QPen(QColor(129, 182, 76), 2))
             painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
-        # Inaccuracies, mistakes and blunders.
-        for index, colour in self._marks.items():
+        # Brilliant and great moves, and the errors, as small badges kept
+        # inside the plot.
+        radius = 7.0
+        for index, grade in sorted(self._marks.items()):
             if 0 <= index < len(values):
-                centre = QPointF(self._x(plot, index), self._y(plot, values[index]))
+                x = max(plot.left() + radius + 1, min(plot.right() - radius - 1, self._x(plot, index)))
+                y = max(plot.top() + radius + 1, min(plot.bottom() - radius - 1, self._y(plot, values[index])))
                 painter.setPen(QPen(QColor(30, 29, 27), 1.5))
-                painter.setBrush(QBrush(QColor(colour)))
-                painter.drawEllipse(centre, 4.5, 4.5)
+                painter.setBrush(QBrush(QColor(review.COLOURS.get(grade, "#81B64C"))))
+                painter.drawEllipse(QPointF(x, y), radius + 0.75, radius + 0.75)
+                grade_icons.paint_badge(painter, QPointF(x, y), radius, grade, outline=False)
         painter.setClipping(False)
         painter.setPen(QPen(QColor(74, 71, 66), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -126,16 +132,45 @@ class EvalGraph(QWidget):
         self.picked.emit(max(0, min(n, round(frac * n))))
 
 
-def _counts_html(counts: dict[str, int]) -> str:
-    parts = []
-    for grade in review.GRADES:
-        number = counts.get(grade, 0)
-        colour = review.COLOURS[grade]
-        parts.append(
-            f'<span style="color:{colour}; font-weight:600">{review.SYMBOLS[grade]}</span>'
-            f'&nbsp;<span style="color:#BABABA">{number}</span>'
-        )
-    return "&nbsp;&nbsp;&nbsp;".join(parts)
+# Grades marked on the graph.
+GRAPH_MARKS = (review.BRILLIANT, review.GREAT) + review.BAD
+
+
+class GradeCounts(QWidget):
+    """How many moves of each grade one side played: badge and count, in
+    two rows of five."""
+
+    ICON = 18
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 2, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
+        self._numbers: dict[str, QLabel] = {}
+        dpr = 2.0
+        for i, grade in enumerate(review.GRADES):
+            row, col = divmod(i, 5)
+            icon = QLabel()
+            icon.setPixmap(grade_icons.badge_pixmap(grade, self.ICON, dpr))
+            icon.setFixedSize(self.ICON, self.ICON)
+            icon.setToolTip(review.LABELS[grade])
+            number = QLabel("0")
+            number.setToolTip(review.LABELS[grade])
+            number.setStyleSheet("color: #BABABA;")
+            number.setMinimumWidth(16)
+            grid.addWidget(icon, row, col * 2)
+            grid.addWidget(number, row, col * 2 + 1)
+            self._numbers[grade] = number
+        for col in range(5):
+            grid.setColumnStretch(col * 2 + 1, 1)
+
+    def set_counts(self, counts: dict[str, int]) -> None:
+        for grade, label in self._numbers.items():
+            number = counts.get(grade, 0)
+            label.setText(str(number))
+            label.setStyleSheet(f"color: {'#E8E6E3' if number else '#7C7A76'}; font-weight: {600 if number else 400};")
 
 
 class ReviewDialog(QDialog):
@@ -147,6 +182,8 @@ class ReviewDialog(QDialog):
         quick,
         user_colour: chess.Color = chess.WHITE,
         engine_ready: bool = True,
+        maia=None,
+        maia_rating: int = 1500,
     ) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -158,6 +195,12 @@ class ReviewDialog(QDialog):
         self._quick = quick
         self._user = user_colour
         self._engine_ready = engine_ready
+        # What a player of this rating would have played, when Maia is chosen.
+        self._maia = maia
+        self._maia_rating = maia_rating
+        self._maia_moves: dict[str, list[tuple[str, float]]] = {}
+        self._maia_asked: set[str] = set()
+        self._maia_error = ""
         self._grades: dict[int, review.Grade] = {}
         self._boards: list[chess.Board] = []
         self._rows = -1
@@ -178,7 +221,7 @@ class ReviewDialog(QDialog):
         sides = QHBoxLayout()
         sides.setSpacing(10)
         self._side_value: dict[chess.Color, QLabel] = {}
-        self._side_counts: dict[chess.Color, QLabel] = {}
+        self._side_counts: dict[chess.Color, GradeCounts] = {}
         for colour in (chess.WHITE, chess.BLACK):
             card = Card(margins=(14, 10, 14, 10), spacing=4)
             who = "White" if colour == chess.WHITE else "Black"
@@ -189,8 +232,7 @@ class ReviewDialog(QDialog):
             value = QLabel("—")
             value.setProperty("role", "title")
             card.add(value)
-            counts = QLabel("")
-            counts.setTextFormat(Qt.TextFormat.RichText)
+            counts = GradeCounts()
             card.add(counts)
             self._side_value[colour] = value
             self._side_counts[colour] = counts
@@ -215,6 +257,7 @@ class ReviewDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
+        self.table.setIconSize(QSize(16, 16))
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -268,6 +311,9 @@ class ReviewDialog(QDialog):
         if quick is not None:
             quick.evaluated.connect(self._evaluated)
             self._connected = True
+        if maia is not None:
+            maia.predicted.connect(self._maia_predicted)
+            maia.failed.connect(self._maia_failed)
         self.refresh()
         self._request_missing()
 
@@ -280,6 +326,12 @@ class ReviewDialog(QDialog):
         ]
 
     def _request_missing(self) -> None:
+        if self._maia is not None and not self._maia_error:
+            # The last position has no move to compare with yet.
+            for board in self._boards[:-1]:
+                if board.fen() not in self._maia_asked:
+                    self._maia_asked.add(board.fen())
+                    self._maia.predict(board, self._maia_rating)
         if self._quick is None or not self._engine_ready:
             return
         for board in self._missing():
@@ -291,6 +343,38 @@ class ReviewDialog(QDialog):
             self._evals[key] = ev
         if not self._refresh_timer.isActive():
             self._refresh_timer.start()
+
+    def _maia_predicted(self, fen: str, rating: int, moves: list) -> None:
+        if rating != self._maia_rating:
+            return
+        self._maia_moves[fen] = moves
+        ply = self._selected_ply
+        if ply is not None and ply < len(self._boards) and self._boards[ply].fen() == fen:
+            self._show_detail()
+
+    def _maia_failed(self, message: str) -> None:
+        self._maia_error = message
+        self._show_detail()
+
+    def _maia_text(self, before: chess.Board, move: chess.Move) -> str:
+        """What players of the chosen rating would do here, as rich text."""
+        if self._maia is None:
+            return ""
+        who = f"A {self._maia_rating} player"
+        moves = self._maia_moves.get(before.fen())
+        if not moves:
+            text = f"Maia failed ({html.escape(self._maia_error)})." if self._maia_error else f"{who}: …"
+        else:
+            shares = dict(moves)
+            top, percent = moves[0]
+            if top == move.uci():
+                text = f"{who} would most likely play this too ({percent:.0f}%)"
+            else:
+                text = (
+                    f"{who} would most likely play <b>{before.san(chess.Move.from_uci(top))}</b> ({percent:.0f}%),"
+                    f" this move {shares.get(move.uci(), 0.0):.0f}% of the time"
+                )
+        return f'<br><span style="color:#8C8A86">{text}</span>'
 
     def _check_growth(self) -> None:
         if len(self._record) != self._rows:
@@ -306,8 +390,9 @@ class ReviewDialog(QDialog):
         for ply, move in enumerate(record.moves):
             before, after = boards[ply], boards[ply + 1]
             try:
+                prev = self._evals.get(eval_key(boards[ply - 1])) if ply > 0 else None
                 grade = grade_move(
-                    before, move, ply, self._evals.get(eval_key(before)), self._evals.get(eval_key(after))
+                    before, move, ply, self._evals.get(eval_key(before)), self._evals.get(eval_key(after)), prev
                 )
             except Exception:
                 log.exception("Could not grade move %d", ply)
@@ -329,13 +414,13 @@ class ReviewDialog(QDialog):
         for colour in (chess.WHITE, chess.BLACK):
             acc = summary[colour]["accuracy"]
             self._side_value[colour].setText("—" if acc is None else f"{acc:.1f}")
-            self._side_counts[colour].setText(_counts_html(summary[colour]["counts"]))
+            self._side_counts[colour].set_counts(summary[colour]["counts"])
 
         points: list[Optional[float]] = []
         for board in boards:
             done = final_win_percent(board)
             points.append(done if done is not None else white_win(self._evals.get(eval_key(board))))
-        marks = {ply + 1: review.COLOURS[g.grade] for ply, g in grades.items() if g.bad}
+        marks = {ply + 1: g.grade for ply, g in grades.items() if g.grade in GRAPH_MARKS}
         self.graph.set_data(points, marks)
 
         self._fill_table()
@@ -389,7 +474,7 @@ class ReviewDialog(QDialog):
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if column == 2 and grade is not None:
-                    item.setText(f"{review.SYMBOLS[grade.grade]}  {grade.label}")
+                    item.setIcon(grade_icons.badge_icon(grade.grade))
                     item.setForeground(QColor(review.COLOURS[grade.grade]))
                 if column == 1 and before.turn == self._user:
                     font = item.font()
@@ -420,19 +505,24 @@ class ReviewDialog(QDialog):
             san = move.uci()
         number = before.fullmove_number
         name = f"{number}. {san}" if before.turn == chess.WHITE else f"{number}… {san}"
+        maia = self._maia_text(before, move)
         grade = self._grades.get(ply)
         if grade is None:
-            self.detail.setText(f"<b>{name}</b> · not graded yet")
+            self.detail.setText(f"<b>{name}</b> · not graded yet{maia}")
             return
         colour = review.COLOURS[grade.grade]
         text = f'<b>{name}</b> · <span style="color:{colour}; font-weight:600">{grade.label}</span>'
         if grade.bad and grade.best_san:
             text += f" · <b>{grade.best_san}</b> was best"
-        elif grade.grade != review.BEST and grade.best_san and grade.grade != review.BOOK:
+        elif grade.best_san and grade.grade not in (review.BRILLIANT, review.GREAT, review.BEST, review.BOOK):
             text += f" · best was {grade.best_san}"
-        if grade.grade != review.BOOK:
+        if grade.grade == review.BRILLIANT:
+            text += ' · <span style="color:#8C8A86">a sound sacrifice</span>'
+        elif grade.grade == review.GREAT:
+            text += ' · <span style="color:#8C8A86">the only good move here</span>'
+        elif grade.grade != review.BOOK:
             text += f' · <span style="color:#8C8A86">{grade.loss:.1f}% win chance given away</span>'
-        self.detail.setText(text)
+        self.detail.setText(text + maia)
 
     def _row_picked(self) -> None:
         rows = self.table.selectionModel().selectedRows()
@@ -481,4 +571,12 @@ class ReviewDialog(QDialog):
             except (RuntimeError, TypeError):
                 pass
             self._connected = False
+        if self._maia is not None:
+            try:
+                self._maia.predicted.disconnect(self._maia_predicted)
+                self._maia.failed.disconnect(self._maia_failed)
+            except (RuntimeError, TypeError):
+                pass
+            self._maia.clear()
+            self._maia = None
         super().done(result)

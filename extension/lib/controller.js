@@ -5,9 +5,10 @@
 import { BLACK, Board, KING, Move, ROOK, STARTING_BOARD_FEN, WHITE, codeColor, codeType, describeStatus, squareFile } from "./chess.js";
 import { CastlingTracker, HOME_KING, RIGHT_SQUARES } from "./castling.js";
 import { CONFIDENT_BOARD, classificationFromAuto } from "./pieceid.js";
+import { readCoordinates } from "./coordinates.js";
 import { changePercent } from "./imgproc.js";
 import { canonicalBoard, gridScore, refineBoardRect, warpBoard } from "./locator.js";
-import { buildBoardFromClassification, matchObservedPosition } from "./position.js";
+import { buildBoardFromClassification, matchObservedPosition, screenConflicts } from "./position.js";
 import {
   PIECE_LABELS,
   TemplateLibrary,
@@ -16,7 +17,7 @@ import {
   extractBoard,
   indexForSquare,
   labelGrid,
-  orientationScore,
+  piecesLookUpsideDown,
   squareForIndex,
   startPositionLabels,
   startPositionUpsideDown,
@@ -27,8 +28,11 @@ import {
   BLUNDER,
   COLOURS,
   GameRecord,
+  ICONS,
+  MISS,
   MISTAKE,
   SYMBOLS,
+  carryMate,
   evalFromPayload,
   evalKey,
   evalKeyFen,
@@ -42,6 +46,8 @@ const MAX_MOTION_MS = 2500; // a board that never settles is read anyway
 const DOM_POLL_MS = 6000; // safety poll when the page reports its own changes
 const DETECT_MIN_SCORE = 2.2;
 const PIECE_NAMES = ["piece", "pawn", "knight", "bishop", "rook", "queen", "king"];
+// How far back a forced mate found earlier in the game is followed.
+const KEEP_MATE_PLIES = 120;
 const OPENING_COLOUR = "#A7A39C";
 export const HINT_MODE_FOOTERS = {
   off: "Hint mode off: full suggestions.",
@@ -103,6 +109,13 @@ export class Controller extends EventTarget {
     this._conflictStreak = 0;
     this._labelPrompted = false;
     this._orientationNote = "";
+    // Which side the screen shows at the bottom (true = White), from the
+    // page or the board's coordinate labels; null when neither tells.
+    this._screenBottom = null;
+    this._pageBottom = null;
+    this._manualTurn = false; // the user turned the board by hand ...
+    this._manualTurnSeen = null; // ... while the screen showed this side
+    this._turnedByPieces = false;
     this._pollTimer = null;
     this._confirmTimer = null;
 
@@ -232,6 +245,7 @@ export class Controller extends EventTarget {
       if (this.hasBoard) this.boardLost();
       return null;
     }
+    this._pageBottom = info.bottom === "white" ? true : info.bottom === "black" ? false : null;
     let bitmap;
     try {
       bitmap = await this.host.capture();
@@ -332,47 +346,116 @@ export class Controller extends EventTarget {
   _readFrame(frame) {
     const warped = canonicalBoard(warpBoard(frame, [0, 0, frame.width, frame.height]), this.cfg.board.flipped);
     this.warpedImage = warped;
-    const extracted = extractBoard(warped, this._lastExtracted);
+    const extracted = extractBoard(warped, this._lastExtracted, this.cfg.board.flipped);
     this._lastExtracted = extracted;
     this.classification = this._classify(extracted);
     return extracted;
   }
 
-  _boardOrientationScore(board) {
+  static _boardLabels(board) {
     const labels = new Array(64).fill(null);
     for (const sq of board.pieceMap().keys()) labels[indexForSquare(sq)] = board.symbolAt(sq);
-    return orientationScore(labels)[0];
+    return labels;
   }
 
-  _looksUpsideDown(extracted) {
-    if (startPositionUpsideDown(extracted.features)) return true;
-    const labels = this.classification ? labelGrid(this.classification) : [];
-    let [score, pieces] = orientationScore(labels);
-    if (pieces < 6 && !this.board && this.autoPieces?.available) {
-      const result = this._identify(extracted);
-      if (result && result.valid) [score, pieces] = orientationScore(result.labels);
+  /** A new board area: forget the turns made on the old one. */
+  _forgetOrientation() {
+    this._screenBottom = null;
+    this._pageBottom = null;
+    this._manualTurn = false;
+    this._manualTurnSeen = null;
+    this._turnedByPieces = false;
+  }
+
+  /** The user set the side at the bottom by hand (Flip board): no automatic
+   * turn undoes it until the screen's bottom changes from ``seen``, the
+   * colour it showed then (null = not read yet; the next reading is taken
+   * as that). */
+  _holdOrientation(seen) {
+    this._manualTurn = true;
+    this._manualTurnSeen = seen;
+    this._turnedByPieces = false;
+  }
+
+  /** Which colour the screen shows at the bottom (true = White): from the
+   * page itself when it says, else from the board's coordinate labels;
+   * null when neither can tell. */
+  _readScreenBottom(frame) {
+    let bottom = this._pageBottom;
+    if (bottom === null) {
+      try {
+        bottom = readCoordinates(frame);
+      } catch {
+        bottom = null;
+      }
     }
-    if (pieces < 6 || score < 1) return false;
-    if (this.board && this._boardOrientationScore(this.board) > 0) return false;
-    return true;
+    this._screenBottom = bottom;
+    return bottom;
   }
 
-  _turnBoardAround() {
+  /** Why the screen shows the board from the other side than the one
+   * configured (e.g. playing Black with "White at the bottom" set): "start",
+   * "coordinates" or "pieces"; null when it doesn't.
+   *
+   * The page and the coordinate labels are the surest signs and decide
+   * whenever they can be read, either way. Without them the pieces decide,
+   * but only once per board, so a position that could be read either way
+   * never makes the board flip back and forth. */
+  _upsideDownReason(extracted, frame) {
+    if (startPositionUpsideDown(extracted.features)) return "start";
+    const bottom = this._readScreenBottom(frame);
+    if (this._manualTurn) {
+      // The user set the side at the bottom by hand: keep their choice until
+      // the site itself turns the board round (the screen's bottom changes
+      // from what it showed when the user chose).
+      if (this._manualTurnSeen === null) {
+        this._manualTurnSeen = bottom;
+        return null;
+      }
+      if (bottom === null || bottom === this._manualTurnSeen) return null;
+      this._manualTurn = false;
+    }
+    if (bottom !== null) return bottom === this.cfg.board.flipped ? "coordinates" : null;
+    if (this._turnedByPieces) return null;
+    let labels = this.classification ? labelGrid(this.classification) : [];
+    if (labels.filter((label) => label && PIECE_LABELS.includes(label)).length < 6 && !this.board && this.autoPieces?.available) {
+      const result = this._identify(extracted);
+      if (result && result.valid) labels = result.labels;
+    }
+    if (!piecesLookUpsideDown(labels)) return null;
+    // A tracked game that itself looks "upside down" (rare, but legal) and
+    // still matches the screen must not be turned around.
+    if (this.board && piecesLookUpsideDown(Controller._boardLabels(this.board))) return null;
+    return "pieces";
+  }
+
+  _turnBoardAround(reason) {
     this.cfg.board.flipped = !this.cfg.board.flipped;
+    // The player's pieces are at the bottom on every chess site.
     this.cfg.board.user_color = this.cfg.board.flipped ? "black" : "white";
     const bottom = this.cfg.board.flipped ? "Black" : "White";
     this._lastExtracted = null;
     this._lastFrame = null;
     this._labelPrompted = false;
-    if (this.board) this._resetGameState();
+    if (this.board) {
+      // The game had ended, so this is a new one (the next puzzle), which
+      // starts on the player's move.
+      if (!this.board.legalMoves().length) this.cfg.board.side_to_move = this.cfg.board.user_color;
+      this._resetGameState();
+    }
+    this._turnedByPieces = reason === "pieces";
+    this._manualTurn = false;
     this._saveConfig();
-    this._orientationNote = `${bottom} is at the bottom of the screen, so the board was turned around and you are now playing ${bottom}.`;
+    const why =
+      reason === "start" ? "The starting position shows" : reason === "coordinates" ? "The board's coordinates show" : "The pieces show";
+    this._orientationNote = `${why} ${bottom} at the bottom, so the board was turned around and you are now playing ${bottom}.`;
   }
 
   _processFrame(frame) {
     let extracted = this._readFrame(frame);
-    if (this._looksUpsideDown(extracted)) {
-      this._turnBoardAround();
+    const reason = this._upsideDownReason(extracted, frame);
+    if (reason !== null) {
+      this._turnBoardAround(reason);
       extracted = this._readFrame(frame);
     }
 
@@ -408,13 +491,25 @@ export class Controller extends EventTarget {
         this._requestLabels(extracted, "replace", "Check auto-detected pieces", auto ? labelGrid(auto.classification) : labelGrid(this.classification));
         return;
       }
-      this._setStatus(
-        "Needs labelling",
-        "warn",
-        `${this.classification.unknown} squares are unrecognised. Click Fix pieces to check them.`,
-      );
+      if (libraryRead && libraryRead.error) {
+        // Every square was read, but not into a legal position.
+        const why = libraryRead.error.replace(/\.$/, "");
+        this._setStatus(
+          "Check pieces",
+          "warn",
+          `The board was read, but it isn't a legal position (${why[0].toLowerCase()}${why.slice(1)}). Click Fix pieces to check them.`,
+        );
+      } else {
+        this._setStatus(
+          "Needs labelling",
+          "warn",
+          `${this.classification.unknown} squares are unrecognised. Click Fix pieces to check them.`,
+        );
+      }
       return;
     }
+
+    if (!this.board.legalMoves().length && this._nextGame(extracted)) return;
 
     const previous = this.board;
     const match = matchObservedPosition(previous, this.classification, "home", this.tracker);
@@ -517,6 +612,50 @@ export class Controller extends EventTarget {
       return { board: auto.board, classification: auto.classification, result: auto.result };
     }
     return null;
+  }
+
+  /**
+   * After a mate or stalemate the tracked game can't go on, so a screen that
+   * plainly shows other pieces holds a new game: the next puzzle, or a
+   * rematch. (Compared with the final position only, a screen where most
+   * squares still matched, most being empty, kept the finished game and
+   * "Checkmate" up.) The new game is read with the player to move: a puzzle
+   * starts on the solver's move (if the opponent's opening move is still to
+   * come, the next scan catches up), and the starting position is White's.
+   * True when this frame was dealt with; false keeps the finished game while
+   * the screen shows its last position or can't be read yet.
+   */
+  _nextGame(extracted) {
+    if (!screenConflicts(this.board, this.classification).length) {
+      this._conflictStreak = 0;
+      return false;
+    }
+    // A single frame can be a banner or an animation: look once more.
+    this._conflictStreak += 1;
+    if (this._conflictStreak < 2) {
+      clearTimeout(this._confirmTimer);
+      this._confirmTimer = setTimeout(() => this._scan("confirm"), 250);
+      return true;
+    }
+    if (startPositionLabels(extracted.features)) {
+      this._resetGameState();
+      return this._tryStartPosition(extracted);
+    }
+    const built = this._screenBoard(extracted, this.cfg.board.user_color === "white" ? WHITE : BLACK);
+    if (!built) return false;
+    const { board, classification, result } = built;
+    this._resetGameState();
+    this.tracker.notePosition(board);
+    this.tracker.apply(board);
+    this.board = board;
+    this.classification = classification;
+    this.cfg.board.side_to_move = colorName(board.turn);
+    if (result) this._learnAuto(extracted, result);
+    else this._repairLibrary(board, extracted);
+    this._saveConfig();
+    this._setStatus("Ready", "ok", "New game read from the screen. Analysis is running.");
+    this._beginAnalysis();
+    return true;
   }
 
   _resyncFromScreen(extracted, match) {
@@ -667,6 +806,7 @@ export class Controller extends EventTarget {
   _tryStartPosition(extracted) {
     const labels = startPositionLabels(extracted.features);
     if (!labels) return false;
+    this._turnedByPieces = false;
     const indices = Object.keys(labels).map(Number).sort((a, b) => a - b);
     let toLearn = indices;
     if (this.library.length) {
@@ -926,6 +1066,7 @@ export class Controller extends EventTarget {
   _boardFound() {
     this.hasBoard = true;
     this._resetGameState();
+    this._forgetOrientation();
     this._labelPrompted = false;
     this._lastFrame = null;
     this._lastExtracted = null;
@@ -1017,6 +1158,9 @@ export class Controller extends EventTarget {
   flipBoard() {
     this.cfg.board.flipped = !this.cfg.board.flipped;
     this.cfg.board.user_color = this.cfg.board.flipped ? "black" : "white";
+    // Hold the user's choice against the automatic turns until the screen
+    // itself changes sides.
+    this._holdOrientation(this._screenBottom);
     this._saveConfig();
     this._lastFrame = null;
     this._lastExtracted = null;
@@ -1263,11 +1407,18 @@ export class Controller extends EventTarget {
     return "";
   }
 
-  /** Keep the deepest evaluation seen for each position. */
+  /** Keep the deepest evaluation seen for each position. A forced mate, once
+   * found, beats any ordinary score: the search that gives the score just has
+   * not reached the mate. */
   _storeEval(key, ev) {
     if (!key || !ev) return;
     const old = this._evals.get(key);
-    if (old && (old.depth || 0) > (ev.depth || 0)) return;
+    if (old) {
+      const oldMate = old.mate !== null && old.mate !== undefined;
+      const newMate = ev.mate !== null && ev.mate !== undefined;
+      if (oldMate && !newMate) return;
+      if (oldMate === newMate && (old.depth || 0) > (ev.depth || 0)) return;
+    }
     this._evals.set(key, ev);
     if (this._evals.size > 6000) {
       let drop = 1500;
@@ -1278,9 +1429,13 @@ export class Controller extends EventTarget {
     }
   }
 
-  /** Remember the main engine's score for the position it searched. */
+  /** Remember the main engine's score for the position it searched (any
+   * forced mate it finds, and other scores from depth 10). */
   _storePayload(payload) {
-    if (!payload || (!payload.final && (payload.depth || 0) < 10)) return;
+    if (!payload) return;
+    const depth = payload.depth || 0;
+    const mate = payload.mate !== null && payload.mate !== undefined;
+    if (!payload.final && depth < 10 && (!mate || depth < 6)) return;
     const fen = String(payload.fen || this.analysisFen || "");
     if (!fen) return;
     const ev = evalFromPayload(payload);
@@ -1367,7 +1522,8 @@ export class Controller extends EventTarget {
         }
         continue;
       }
-      const grade = gradeMove(before, record.moves[ply], ply, evBefore, this._evals.get(evalKey(after)) || null);
+      const evPrev = ply > 0 ? this._evals.get(evalKey(boards[ply - 1])) || null : null;
+      const grade = gradeMove(before, record.moves[ply], ply, evBefore, this._evals.get(evalKey(after)) || null, evPrev);
       if (!grade) {
         if (this._quickReady()) {
           this.quick.request(after, QUICK_FEEDBACK);
@@ -1390,11 +1546,12 @@ export class Controller extends EventTarget {
       return;
     }
     const color = COLOURS[grade.grade] || "#81B64C";
-    this._badge = { square, symbol: SYMBOLS[grade.grade] || "", color };
-    let text = `${grade.san} · ${grade.label}`;
+    this._badge = { square, grade: grade.grade, icon: ICONS[grade.grade] || null, symbol: SYMBOLS[grade.grade] || "", color };
+    const mine = grade.colour === this._userColour();
+    let text = `${mine ? "" : "Opponent: "}${grade.san} · ${grade.label}`;
     if (grade.bad && grade.bestSan) text += ` — ${grade.bestSan} was best`;
     this._feedbackNote = { text, color };
-    if (grade.colour === this._userColour() && (grade.grade === MISTAKE || grade.grade === BLUNDER)) this._playSound("mistake");
+    if (grade.grade === MISTAKE || grade.grade === MISS || grade.grade === BLUNDER) this._playSound(mine ? "mistake" : "opponent_mistake");
     this.updateOverlay();
     this._touch();
   }
@@ -1436,6 +1593,22 @@ export class Controller extends EventTarget {
     return null;
   }
 
+  /** A forced mate known for ``board``: found by a search of it, or found
+   * earlier in the game and still standing after the moves since (see
+   * carryMate). Null when there is none. */
+  _mateKnown(board) {
+    const own = this._evals.get(evalKey(board));
+    if (own && own.mate !== null && own.mate !== undefined) return own;
+    const record = this._record;
+    if (!record || !record.length || record.endKey() !== positionKey(board)) return null;
+    let kept = null;
+    for (const [before, move] of record.tail(KEEP_MATE_PLIES)) {
+      const ev = this._evals.get(evalKey(before)) || null;
+      kept = carryMate(before, move, ev) || carryMate(before, move, kept);
+    }
+    return kept;
+  }
+
   /** { white: White's winning chance, text } for the eval bar, or null. */
   _barReading() {
     const board = this.board;
@@ -1460,6 +1633,16 @@ export class Controller extends EventTarget {
       if (ev) {
         cp = ev.cp;
         mate = ev.mate;
+        found = true;
+      }
+    }
+    if (mate === null || mate === undefined) {
+      // A new search shows ordinary scores until it reaches a mate that was
+      // already found: keep showing the mate meanwhile.
+      const known = this._mateKnown(board);
+      if (known) {
+        cp = null;
+        mate = known.mate;
         found = true;
       }
     }
@@ -1722,10 +1905,18 @@ export class Controller extends EventTarget {
     model.best = { from: move.from, to: move.to };
     model.alternatives = alternatives;
     if (o.keep_candidates && o.candidates > seen.size) model.candidates = this._candidateMoves(info, seen, o.candidates - seen.size);
+    let value = formatEval(info.score_cp, info.mate);
+    if (info.mate === null || info.mate === undefined) {
+      const known = this._mateKnown(board);
+      if (known) {
+        const losing = known.mate * (board.turn === WHITE ? 1 : -1) < 0;
+        if (losing || known.best === move.uci()) value = formatEval(null, known.mate);
+      }
+    }
     model.hud = {
       label: mine ? "BEST MOVE" : "OPPONENT'S BEST",
       headline: board.san(move),
-      eval: formatEval(info.score_cp, info.mate),
+      eval: value,
       meta: `${this._engineMeta(info)}   ${rightsText}`,
       muted: false,
       alternatives: alternatives.map((a) => ({ n: a.n, san: a.san, eval: a.eval, color: a.color })),

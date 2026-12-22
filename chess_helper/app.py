@@ -24,6 +24,7 @@ from .calibration import (
     classification_from_labels,
 )
 from .capture import ScreenCapture, change_percent
+from .coordinates import read_coordinates
 from .castling import (
     HOME_KING,
     CastlingTracker,
@@ -38,16 +39,18 @@ from .config import (
     Config,
     appdata_dir,
     debug_dir,
+    engine_order,
     load_config,
     resource_path,
     save_config,
 )
 from .engine import EngineBridge, find_stockfish
-from . import opening_names, review
+from . import lc0, opening_names, review
 from .quick_eval import FEEDBACK as QUICK_FEEDBACK, REVIEW as QUICK_REVIEW, QuickEvaluator
 from .review import GameRecord, eval_from_payload, eval_key, eval_key_fen, grade_move, position_key
 from .hotkeys import HotkeyManager
 from .main_window import FenDialog, MainWindow
+from .maia import MaiaPredictor
 from .overlay import HUD_ROW, OverlayWindow
 from .overlay_controls import KeybindsPanel, OverlayButtons
 from .piece_id import (
@@ -62,6 +65,7 @@ from .position import (
     extend_line,
     game_over,
     match_observed_position,
+    screen_conflicts,
 )
 from .settings_ui import SettingsDialog
 from .theme import apply_theme
@@ -74,7 +78,7 @@ from .vision import (
     TemplateLibrary,
     extract_board,
     index_for_square,
-    orientation_score,
+    pieces_look_upside_down,
     start_position_upside_down,
     square_for_index,
     start_position_labels,
@@ -114,6 +118,8 @@ MAX_MOTION_S = 1.2
 FOLLOW_IDLE_MS = 400
 FOLLOW_FAST_MS = 60
 MAX_HOLD_PAUSE_S = 10.0
+# How far back a forced mate found earlier in the game is followed.
+KEEP_MATE_PLIES = 120
 
 
 class Controller(QObject):
@@ -139,6 +145,7 @@ class Controller(QObject):
         self.engine.info.connect(self._engine_info)
         self.engine.finished.connect(self._engine_finished)
         self.engine.failed.connect(self._engine_failed)
+        self.engine.fell_back.connect(self._engine_fell_back)
 
         self.hotkeys = HotkeyManager(self)
         self.hotkeys.triggered.connect(self._hotkey)
@@ -164,8 +171,20 @@ class Controller(QObject):
         self.engine_stopped = False
         self.quitting = False
 
-        self.stockfish_path = find_stockfish(cfg.engine.stockfish_path)
-        self.engine_name = "Stockfish" if self.stockfish_path else "Built-in engine"
+        # The engine searches start with ("stockfish", "lc0" or "builtin").
+        self.engine_kind = ""
+        self.engine_name = ""
+        # Why another engine had to take over ("" when none had to).
+        self.engine_problem = ""
+        self.stockfish_path = ""
+        # Maia guesses the opponent's next move: (FEN, rating, its moves).
+        self.maia_on = False
+        self._likely: tuple[str, int, list] = ("", 0, [])
+        self.maia = MaiaPredictor(self)
+        self.maia.predicted.connect(self._maia_predicted)
+        self.maia.failed.connect(self._maia_failed)
+        self._pick_engine()
+        self.engine.settings_changed(cfg.engine)
         self.status_text = "No board"
         self.status_kind = ""
         self.footer_message = "Select your chess board to begin."
@@ -176,6 +195,14 @@ class Controller(QObject):
         self._processing = False
         self._label_prompted = False
         self._orientation_note = ""
+        # Orientation memory: which colour the coordinates last showed at the
+        # bottom (True = White, None = unreadable), whether the user turned
+        # the board by hand (and what the coordinates showed then), and
+        # whether the pieces alone have already turned it once.
+        self._screen_bottom: Optional[bool] = None
+        self._manual_turn = False
+        self._manual_turn_seen: Optional[bool] = None
+        self._turned_by_pieces = False
         self._analysis_fen = ""
         self._capture_error_shown = False
         self._modal_open = False
@@ -286,6 +313,7 @@ class Controller(QObject):
                 pass
         self.engine.shutdown()
         self.quick.shutdown()
+        self.maia.shutdown()
         self.capture.close()
         self.hotkeys.close()
         self.keybinds_panel.close()
@@ -493,6 +521,11 @@ class Controller(QObject):
             self.cfg.first_run = False
             save_config(self.cfg)
             self._reset_game_state()
+            self._forget_orientation()
+            # The user has just said which side is at the bottom: keep it,
+            # whatever the labels or pieces seem to say, until the site
+            # itself turns the board round.
+            self._hold_orientation(setup.result_coordinates)
             self._label_prompted = False
             self._last_frame = None
             self._pending_frame = None
@@ -734,62 +767,121 @@ class Controller(QObject):
         warped = warp_board(frame, (0, 0, w, h))
         warped = canonical_board(warped, self.cfg.board.flipped)
         self.warped_image = warped
-        extracted = extract_board(warped, previous=self._last_extracted)
+        extracted = extract_board(
+            warped, previous=self._last_extracted, upside_down=self.cfg.board.flipped
+        )
         self._last_extracted = extracted
         self.classification = self._classify(extracted)
         return extracted
 
     @staticmethod
-    def _board_orientation_score(board: chess.Board) -> float:
+    def _board_labels(board: chess.Board) -> list[Optional[str]]:
         labels: list[Optional[str]] = [None] * 64
         for square, piece in board.piece_map().items():
             labels[index_for_square(square)] = piece.symbol()
-        return orientation_score(labels)[0]
+        return labels
 
-    def _looks_upside_down(self, extracted: ExtractedBoard) -> bool:
-        """True when the screen clearly shows the board from the other side
-        than the one configured (e.g. playing Black with "White at the
-        bottom" set)."""
+    def _forget_orientation(self) -> None:
+        """A new board area: forget the turns made on the old one."""
+        self._screen_bottom = None
+        self._manual_turn = False
+        self._manual_turn_seen = None
+        self._turned_by_pieces = False
+
+    def _hold_orientation(self, seen: Optional[bool]) -> None:
+        """The user set the side at the bottom by hand (Flip, Board setup): no
+        automatic turn undoes it until the board's coordinates change from
+        ``seen``, the colour they showed at the bottom then (None = not
+        read yet; the next reading is taken as that)."""
+        self._manual_turn = True
+        self._manual_turn_seen = seen
+        self._turned_by_pieces = False
+
+    def _read_screen_bottom(self, frame: np.ndarray) -> Optional[bool]:
+        """Which colour the board's coordinate labels show at the bottom of
+        the screen (True = White), or None when there are none to read."""
+        try:
+            bottom = read_coordinates(frame)
+        except Exception:
+            log.exception("Could not read the board coordinates")
+            bottom = None
+        self._screen_bottom = bottom
+        return bottom
+
+    def _upside_down_reason(self, extracted: ExtractedBoard, frame: np.ndarray) -> Optional[str]:
+        """Why the screen shows the board from the other side than the one
+        configured (e.g. playing Black with "White at the bottom" set):
+        "start", "coordinates" or "pieces"; None when it doesn't.
+
+        The coordinate labels are the surest sign and decide whenever they
+        can be read, either way. Without them the pieces decide, but only
+        once per board, so a position that could be read either way never
+        makes the board flip back and forth.
+        """
         if start_position_upside_down(extracted.features):
-            return True
+            return "start"
+        bottom = self._read_screen_bottom(frame)
+        if self._manual_turn:
+            # The user set the side at the bottom by hand: keep their choice
+            # until the site itself turns the board round (its coordinates
+            # change from what they showed when the user chose).
+            if self._manual_turn_seen is None:
+                self._manual_turn_seen = bottom
+                return None
+            if bottom is None or bottom == self._manual_turn_seen:
+                return None
+            self._manual_turn = False
+        if bottom is not None:
+            return "coordinates" if bottom == self.cfg.board.flipped else None
+        if self._turned_by_pieces:
+            return None
         labels = self.classification.label_grid() if self.classification is not None else []
-        score, pieces = orientation_score(labels)
-        if pieces < 6 and self.board is None and self.auto_pieces.available:
+        if sum(1 for label in labels if label in PIECE_LABELS) < 6 and self.board is None and self.auto_pieces.available:
             result = self.auto_pieces.identify(extracted)
             if result is not None and result.valid:
-                score, pieces = orientation_score(result.labels)
-        if pieces < 6 or score < 1.0:
-            return False
-        # A tracked game that itself sits "upside down" (rare, but legal)
+                labels = result.labels
+        if not pieces_look_upside_down(labels):
+            return None
+        # A tracked game that itself looks "upside down" (rare, but legal)
         # and still matches the screen must not be turned around.
-        if self.board is not None and self._board_orientation_score(self.board) > 0:
-            return False
-        return True
+        if self.board is not None and pieces_look_upside_down(self._board_labels(self.board)):
+            return None
+        return "pieces"
 
-    def _turn_board_around(self) -> None:
+    def _turn_board_around(self, reason: str) -> None:
         self.cfg.board.flipped = not self.cfg.board.flipped
         # The player's pieces are at the bottom on every chess site.
         self.cfg.board.user_color = "black" if self.cfg.board.flipped else "white"
         bottom = "Black" if self.cfg.board.flipped else "White"
-        log.info("Board is shown with %s at the bottom; orientation switched automatically", bottom)
+        log.info("Board is shown with %s at the bottom (%s); orientation switched automatically", bottom, reason)
         self._last_extracted = None
         self._last_frame = None
         self._label_prompted = False
         if self.board is not None:
+            if not any(self.board.legal_moves):
+                # The game had ended, so this is a new one (the next puzzle),
+                # which starts on the player's move.
+                self.cfg.board.side_to_move = self.cfg.board.user_color
             self._reset_game_state()
+        self._turned_by_pieces = reason == "pieces"
+        self._manual_turn = False
         try:
             save_config(self.cfg)
         except Exception:
             log.exception("Could not save config after turning the board")
+        why = "The board's coordinates show" if reason == "coordinates" else "The pieces show"
+        if reason == "start":
+            why = "The starting position shows"
         self._orientation_note = (
-            f"{bottom} is at the bottom of the screen, so the board was turned around "
+            f"{why} {bottom} at the bottom, so the board was turned around "
             f"and you are now playing {bottom}."
         )
 
     def _process_frame(self, frame: np.ndarray) -> None:
         extracted = self._read_frame(frame)
-        if self._looks_upside_down(extracted):
-            self._turn_board_around()
+        reason = self._upside_down_reason(extracted, frame)
+        if reason is not None:
+            self._turn_board_around(reason)
             extracted = self._read_frame(frame)
 
         if self.board is None:
@@ -860,13 +952,27 @@ class Controller(QObject):
                     initial_labels=auto_labels or self.classification.label_grid(),
                 ):
                     return
-            self._set_status(
-                "Needs labelling",
-                "warn",
-                f"{self.classification.unknown} squares are unrecognised. "
-                "Click Fix pieces to check them.",
-            )
+            if library_read is not None and library_read.error:
+                # Every square was read, but not into a legal position.
+                why = library_read.error.rstrip(".")
+                why = why[:1].lower() + why[1:]
+                self._set_status(
+                    "Check pieces",
+                    "warn",
+                    f"The board was read, but it isn't a legal position ({why}). "
+                    "Click Fix pieces to check them.",
+                )
+            else:
+                self._set_status(
+                    "Needs labelling",
+                    "warn",
+                    f"{self.classification.unknown} squares are unrecognised. "
+                    "Click Fix pieces to check them.",
+                )
             self._touch()
+            return
+
+        if not any(self.board.legal_moves) and self._next_game(extracted):
             return
 
         previous = self.board
@@ -969,6 +1075,57 @@ class Controller(QObject):
         )
         self._update_overlay()
         self._touch()
+
+    def _next_game(self, extracted: ExtractedBoard) -> bool:
+        """After a mate or stalemate the tracked game can't go on, so a
+        screen that plainly shows other pieces holds a new game: the next
+        puzzle, or a rematch. Before, such a screen was compared with the
+        final position only, and where most squares still matched (most are
+        empty) the finished game, and "Checkmate", stayed up.
+
+        The new game is read from the screen with you to move: a puzzle
+        starts on the solver's move (if the opponent's opening move still has
+        to come, the next scan catches up), and the starting position is
+        always White's. True when this frame was dealt with; False keeps the
+        finished game while the screen shows its last position or can't be
+        read yet (a result banner over the board, say).
+        """
+        if not screen_conflicts(self.board, self.classification):
+            self._conflict_streak = 0
+            return False
+        # A single frame can be a banner or an animation: look once more.
+        self._conflict_streak += 1
+        if self._conflict_streak < 2:
+            self.confirm_timer.start()
+            return True
+        if start_position_labels(extracted.features) is not None:
+            log.info("The game ended and a new one started on the screen")
+            self._reset_game_state()
+            return self._try_start_position(extracted)
+        mine = chess.WHITE if self.cfg.board.user_color == "white" else chess.BLACK
+        built = self._screen_board(extracted, mine)
+        if built is None:
+            return False
+        board, classification, auto_result = built
+        log.info("The game ended and a new one is on the screen: %s", board.fen())
+        self._reset_game_state()
+        self.tracker.note_position(board)
+        self.tracker.apply(board)
+        self.board = board
+        self.classification = classification
+        self.cfg.board.side_to_move = "white" if board.turn == chess.WHITE else "black"
+        if auto_result is not None:
+            self._learn_auto(extracted, auto_result)
+        else:
+            self._repair_library(board, extracted)
+        try:
+            save_config(self.cfg)
+        except Exception:
+            log.exception("Could not save config after a new game")
+        self._set_status("Ready", "ok", "New game read from the screen. Analysis is running.")
+        self._begin_analysis()
+        self._touch()
+        return True
 
     def _screen_board(
         self,
@@ -1193,6 +1350,9 @@ class Controller(QObject):
         labels = start_position_labels(extracted.features)
         if labels is None:
             return False
+        # A fresh game: its pieces leave no doubt about the orientation, so
+        # the pieces may turn the board again in later games.
+        self._turned_by_pieces = False
 
         # Teach the template library every time a new theme appears at the
         # starting position. Existing samples that already classify correctly
@@ -1343,7 +1503,9 @@ class Controller(QObject):
         warped = canonical_board(warped, self.cfg.board.flipped)
         self.warped_image = warped
         self._last_frame = frame.copy()
-        extracted = extract_board(warped, previous=self._last_extracted)
+        extracted = extract_board(
+            warped, previous=self._last_extracted, upside_down=self.cfg.board.flipped
+        )
         self._last_extracted = extracted
         self.classification = self._classify(extracted)
         return extracted
@@ -1486,6 +1648,7 @@ class Controller(QObject):
             self.cfg.first_run = False
             save_config(self.cfg)
             self._reset_game_state()
+            self._forget_orientation()
             self._label_prompted = False
             self._last_frame = None
             self._pending_frame = None
@@ -1512,7 +1675,31 @@ class Controller(QObject):
 
     def uses_builtin_engine(self) -> bool:
         """True when analysis runs on the built-in engine (by choice or fallback)."""
-        return self.cfg.engine.kind == "builtin" or not self.stockfish_path
+        return self.engine_kind == "builtin"
+
+    def _pick_engine(self) -> None:
+        """Note which engine the next search starts with."""
+        cfg = self.cfg.engine
+        self.stockfish_path = find_stockfish(cfg.stockfish_path)
+        kind = self.engine.available_engines(cfg)[0][0]
+        if kind != self.engine_kind:
+            self.engine_kind = kind
+            self.engine_name = {"stockfish": "Stockfish", "lc0": "Lc0"}.get(kind, "Built-in engine")
+        self.maia_on = cfg.kind == "maia" and lc0.maia_ready(cfg.maia_rating)
+
+    def missing_engine_text(self) -> str:
+        """What to tell the user when the engine they chose is not there."""
+        cfg = self.cfg.engine
+        used = "The built-in engine" if self.engine_kind == "builtin" else self.engine_name
+        if cfg.kind == "maia" and not self.maia_on:
+            return "Maia is not installed. Download it in Settings to see your opponent's likely moves."
+        if cfg.kind == "lc0" and not lc0.lc0_ready(cfg):
+            return f"Lc0 is not installed. Download it in Settings. {used} will be used."
+        if not self.stockfish_path and (
+            cfg.kind == "stockfish" or (cfg.kind == "auto" and self.engine_kind == "builtin" and cfg.priority[0] != "builtin")
+        ):
+            return f"Stockfish was not found. {used} will be used."
+        return ""
 
     def set_engine_limits(self, depth: int, movetime_ms: int) -> None:
         movetime = max(100, min(60000, int(movetime_ms)))
@@ -1531,6 +1718,9 @@ class Controller(QObject):
         self.cfg.board.flipped = not self.cfg.board.flipped
         # The player's pieces are at the bottom on every chess site.
         self.cfg.board.user_color = "black" if self.cfg.board.flipped else "white"
+        # Turned by hand: no automatic turn undoes it until the site itself
+        # turns the board (its coordinates change).
+        self._hold_orientation(self._screen_bottom)
         save_config(self.cfg)
         self._last_frame = None
         if self.cfg.board.rect:
@@ -1823,8 +2013,9 @@ class Controller(QObject):
             self.engine.openings.clear()
             log.info("Remembered opening positions cleared from Settings")
         save_config(self.cfg)
-        self.stockfish_path = find_stockfish(self.cfg.engine.stockfish_path)
-        self.engine_name = "Stockfish" if self.stockfish_path else "Built-in engine"
+        self.engine_problem = ""
+        self.engine.settings_changed(self.cfg.engine)
+        self._pick_engine()
         self.quick.set_path_hint(self.cfg.engine.stockfish_path)
         self.quick.set_syzygy(self.cfg.engine.syzygy_path)
         self._bar_requested = ""
@@ -1841,12 +2032,9 @@ class Controller(QObject):
         if self.footer_message.startswith("Auto-follow") and not self.cfg.capture.auto_follow:
             self._set_status("Paused", "", self.footer_message)
         self._touch()
-        if not self.stockfish_path and self.cfg.engine.kind in ("auto", "stockfish"):
-            if self.window is not None:
-                self.window.notify(
-                    "DoBetter",
-                    "Stockfish was not found. The built-in engine will be used.",
-                )
+        missing = self.missing_engine_text()
+        if missing and self.window is not None:
+            self.window.notify("DoBetter", missing)
 
     # ------------------------------------------------ game record / feedback
     def _user_colour(self) -> chess.Color:
@@ -1856,20 +2044,33 @@ class Controller(QObject):
         return self.quick.available()
 
     def _store_eval(self, key: str, ev: dict) -> None:
-        """Keep the deepest evaluation seen for each position."""
+        """Keep the deepest evaluation seen for each position. A forced
+        mate, once found, beats any ordinary score: the search that gives
+        the score just has not reached the mate."""
         if not key or not ev:
             return
         old = self._evals.get(key)
-        if old is not None and int(old.get("depth") or 0) > int(ev.get("depth") or 0):
-            return
+        if old is not None:
+            old_mate = old.get("mate") is not None
+            new_mate = ev.get("mate") is not None
+            if old_mate and not new_mate:
+                return
+            if old_mate == new_mate and int(old.get("depth") or 0) > int(ev.get("depth") or 0):
+                return
         self._evals[key] = ev
         if len(self._evals) > 6000:
             for stale in list(self._evals)[:1500]:
                 del self._evals[stale]
 
     def _store_payload(self, payload: dict) -> None:
-        """Remember the main engine's score for the position it searched."""
-        if not payload.get("final") and int(payload.get("depth") or 0) < 10:
+        """Remember the main engine's score for the position it searched
+        (any forced mate it finds, and other scores from depth 10).
+        Lc0 scores on another scale: moves are only graded with its scores
+        when there is no Stockfish to do it."""
+        if payload.get("engine_kind") == "lc0" and self._quick_ready():
+            return
+        depth = int(payload.get("depth") or 0)
+        if not payload.get("final") and depth < 10 and (payload.get("mate") is None or depth < 6):
             return
         fen = str(payload.get("fen") or self._analysis_fen or "")
         if not fen:
@@ -1885,6 +2086,7 @@ class Controller(QObject):
         self._try_feedback()
         if self.board is not None and key == eval_key(self.board):
             self._update_overlay()
+            self._touch()  # the main window's eval bar
 
     def _archive_record(self) -> None:
         """Put the game being recorded aside (for Review game) and forget
@@ -1949,7 +2151,8 @@ class Controller(QObject):
                     self.quick.request(before, QUICK_FEEDBACK)
                     waiting.append(ply)
                 continue
-            grade = grade_move(before, record.moves[ply], ply, ev_before, self._evals.get(eval_key(after)))
+            ev_prev = self._evals.get(eval_key(boards[ply - 1])) if ply > 0 else None
+            grade = grade_move(before, record.moves[ply], ply, ev_before, self._evals.get(eval_key(after)), ev_prev)
             if grade is None:
                 if self._quick_ready():
                     self.quick.request(after, QUICK_FEEDBACK)
@@ -1968,13 +2171,16 @@ class Controller(QObject):
         except Exception:
             return
         colour = review.COLOURS.get(grade.grade, "#81B64C")
-        self.overlay.set_badge(square, review.SYMBOLS.get(grade.grade, ""), colour)
+        self.overlay.set_badge(square, grade.grade, colour)
+        mine = grade.colour == self._user_colour()
         text = f"{grade.san} · {grade.label}"
+        if not mine:
+            text = "Opponent: " + text
         if grade.bad and grade.best_san:
             text += f" — {grade.best_san} was best"
         self._feedback_note = (text, colour)
-        if grade.colour == self._user_colour() and grade.grade in (review.MISTAKE, review.BLUNDER):
-            self._play_sound("mistake")
+        if grade.grade in (review.MISTAKE, review.MISS, review.BLUNDER):
+            self._play_sound("mistake" if mine else "opponent_mistake")
         self._update_overlay()
         self._touch()
 
@@ -2010,6 +2216,22 @@ class Controller(QObject):
             return f"{self._opening[0]} {self._opening[1]}", "#A7A39C"
         return "", None
 
+    def _mate_known(self, board: chess.Board) -> Optional[dict]:
+        """A forced mate known for ``board``: found by a search of it, or
+        found earlier in the game and still standing after the moves
+        since (see ``review.carry_mate``). None when there is none."""
+        own = self._evals.get(eval_key(board))
+        if own is not None and own.get("mate") is not None:
+            return own
+        record = self._record
+        if record is None or not len(record) or record.end_key() != position_key(board):
+            return None
+        kept: Optional[dict] = None
+        for before, move in record.tail(KEEP_MATE_PLIES):
+            ev = self._evals.get(eval_key(before))
+            kept = review.carry_mate(before, move, ev) or review.carry_mate(before, move, kept)
+        return kept
+
     def _bar_reading(self) -> Optional[tuple[float, str]]:
         """(White's winning chance, score text) for the eval bar."""
         board = self.board
@@ -2019,14 +2241,30 @@ class Controller(QObject):
         done = review.final_win_percent(game) if game is not None else None
         if done is not None:
             return done, ("1-0" if done >= 100.0 else "0-1" if done <= 0.0 else "½")
+        reading = self.bar_eval()
+        if reading is None:
+            return None
+        cp, mate = reading
+        text = f"M{abs(int(mate))}" if mate is not None else f"{abs(int(cp)) / 100:.1f}"
+        return review.win_percent(cp, mate), text
+
+    def bar_eval(self) -> Optional[tuple[Optional[int], Optional[int]]]:
+        """(centipawns, mate) for the eval bars; asks Stockfish when unknown."""
+        board = self.board
+        if board is None:
+            return None
+        game = self.game_board()
         key = eval_key(board)
         info = self.best_info
         cp = mate = None
         found = False
         if (
             info
+            # Lc0's scores would make the bar jump next to Stockfish's.
+            and not (info.get("engine_kind") == "lc0" and self._quick_ready())
             and eval_key_fen(str(info.get("fen") or self._analysis_fen or "")) == key
-            and int(info.get("depth") or 0) >= 6
+            # Lc0 counts depth differently: 5 is already a deep search.
+            and (info.get("engine_kind") == "lc0" or int(info.get("depth") or 0) >= 6)
             and (info.get("score_cp") is not None or info.get("mate") is not None)
         ):
             cp, mate, found = info.get("score_cp"), info.get("mate"), True
@@ -2034,9 +2272,15 @@ class Controller(QObject):
             ev = self._evals.get(key)
             if ev is not None:
                 cp, mate, found = ev.get("cp"), ev.get("mate"), True
+        if mate is None:
+            # A new search shows ordinary scores until it reaches a mate
+            # that was already found: keep showing the mate meanwhile.
+            known = self._mate_known(board)
+            if known is not None:
+                cp, mate, found = None, known.get("mate"), True
         if not found:
             if (
-                not self.thinking
+                (not self.thinking or self.engine_kind == "lc0")
                 and not self._board_hidden
                 and self._bar_requested != key
                 and self._quick_ready()
@@ -2044,13 +2288,9 @@ class Controller(QObject):
                 self._bar_requested = key
                 self.quick.request(game if game is not None else board, QUICK_FEEDBACK)
             return None
-        if mate is not None:
-            text = f"M{abs(int(mate))}"
-        elif cp is not None:
-            text = f"{abs(int(cp)) / 100:.1f}"
-        else:
+        if cp is None and mate is None:
             return None
-        return review.win_percent(cp, mate), text
+        return cp, mate
 
     def _refresh_extras(self) -> None:
         """Eval bar and the overlay's opening / move-grade line."""
@@ -2081,7 +2321,13 @@ class Controller(QObject):
                 m = int(mate) * sign
                 return 100000 - m if m > 0 else -100000 - m
             cp = line.get("score_cp")
-            return 0 if cp is None else int(cp) * sign
+            if cp is None:
+                return 0
+            if info.get("engine_kind") == "lc0":
+                # It runs into the thousands once a side is winning, where a
+                # gap no longer means anything.
+                cp = max(-1000, min(1000, int(cp)))
+            return int(cp) * sign
 
         if not lines:
             return "Find the best move"
@@ -2151,6 +2397,8 @@ class Controller(QObject):
             self.quick,
             user_colour=self._user_colour(),
             engine_ready=self._quick_ready(),
+            maia=self.maia if self.maia_on else None,
+            maia_rating=self.cfg.engine.maia_rating,
         )
         dialog.finished.connect(self._review_closed)
         self._review_dialog = dialog
@@ -2161,6 +2409,9 @@ class Controller(QObject):
     def _review_closed(self, *_args) -> None:
         self._review_dialog = None
         self.quick.clear(QUICK_REVIEW)
+        # The review shares Maia with the live game, and closing it drops
+        # everything that was still queued.
+        self._ask_maia()
 
     # ------------------------------------------- following the board window
     def _update_follow_timer(self) -> None:
@@ -2352,6 +2603,13 @@ class Controller(QObject):
         old = self.cfg.board.rect
         if old and all(abs(a - b) <= 3 for a, b in zip(old, rect)):
             return True
+        if old and rect[2] < old[2] * 0.45:
+            cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+            if old[0] <= cx <= old[0] + old[2] and old[1] <= cy <= old[1] + old[3]:
+                # Something drawn over the board (a pop-up with a small board
+                # picture in it) rather than the board itself.
+                log.info("Only a much smaller board-like area inside the board found after %s; ignored", why)
+                return False
         log.info("Board moved after %s: %s -> %s (score %.1f)", why, old, list(rect), score)
         self.cfg.board.rect = list(rect)
         try:
@@ -2402,6 +2660,7 @@ class Controller(QObject):
     def _begin_analysis(self) -> None:
         if self.board is None or self.quitting:
             return
+        self._pick_engine()
         if self.engine_stopped:
             self.engine.stop()
             self.thinking = False
@@ -2422,19 +2681,20 @@ class Controller(QObject):
             self._update_overlay()
             self._touch()
             return
+        self._ask_maia()
         if not self._analysis_wanted():
             self.thinking = False
             self.analysis_paused = True
             self.best_info = {}
             saving = self.cfg.engine.power_saver and (self._board_hidden or self._on_battery)
-            if saving and self.cfg.engine.ponder and self.cfg.engine.kind != "builtin":
+            if saving and self.cfg.engine.ponder and self.engine_kind == "stockfish":
                 self.engine.stop()
                 footer = (
                     "Waiting for your turn. Power saver: not thinking ahead on battery."
                     if self._on_battery
                     else "Waiting for your turn. Power saver: not thinking ahead while the board is hidden."
                 )
-            elif self.cfg.engine.ponder and self.cfg.engine.kind != "builtin":
+            elif self.cfg.engine.ponder and self.engine_kind == "stockfish":
                 # Prepare answers to their likely replies while they think.
                 # A rescan of the same position leaves a running ponder alone.
                 limits = dataclasses.replace(self.cfg.engine, multipv=self._search_lines())
@@ -2500,6 +2760,8 @@ class Controller(QObject):
         self.analysis_paused = False
         self._engine_error = ""
         self.best_info = dict(result)
+        if result.get("engine_kind", "stockfish") == engine_order(self.cfg.engine)[0]:
+            self.engine_problem = ""
         if result.get("engine"):
             self.engine_name = str(result["engine"])
         self._store_payload(result)
@@ -2533,14 +2795,59 @@ class Controller(QObject):
         if self.engine_stopped or self.quitting:
             return
         self.thinking = False
-        if "built-in engine" in message.lower():
-            self._set_status("Thinking", "", message)
-        else:
-            self.best_info = {}
-            self._engine_error = message
-            self._set_status("Engine error", "warn", message)
-            self._update_overlay()
+        self.best_info = {}
+        self._engine_error = message
+        self._set_status("Engine error", "warn", message)
+        self._update_overlay()
         self._touch()
+
+    def _engine_fell_back(self, message: str) -> None:
+        """An engine failed and the next one is already searching."""
+        if self.engine_stopped or self.quitting:
+            return
+        log.warning("%s", message)
+        self.engine_problem = message
+        self._set_status("Thinking", "", message)
+        self._touch()
+
+    # ----------------------------------------------------------------- Maia
+    def _ask_maia(self) -> None:
+        """Ask for the opponent's likely moves, if they are not known yet."""
+        game = self.game_board()
+        if not self.maia_on or game is None or self._is_my_turn():
+            return
+        rating = self.cfg.engine.maia_rating
+        if self._likely[:2] != (game.fen(), rating):
+            self.maia.predict(game, rating)
+
+    def _maia_predicted(self, fen: str, rating: int, moves: list) -> None:
+        # The review asks for the game's earlier positions too.
+        if self.board is None or self.quitting or fen != self.board.fen() or rating != self.cfg.engine.maia_rating:
+            return
+        self._likely = (fen, rating, moves)
+        self._update_overlay()
+        self._touch()
+
+    def _maia_failed(self, message: str) -> None:
+        self.engine_problem = f"Maia failed ({message})."
+        self._touch()
+
+    def likely_moves(self) -> list[tuple[chess.Move, str, str]]:
+        """The opponent's likely moves now, best first: (move, SAN, "45%")."""
+        board = self.board
+        if (
+            not self.maia_on
+            or board is None
+            or self._is_my_turn()
+            or self._likely[:2] != (board.fen(), self.cfg.engine.maia_rating)
+        ):
+            return []
+        out = []
+        for uci, percent in self._likely[2]:
+            move = chess.Move.from_uci(uci)
+            if move in board.legal_moves:
+                out.append((move, board.san(move), f"{percent:.0f}%"))
+        return out
 
     # -------------------------------------------------------------- overlay
     def _overlay_screen(self):
@@ -2742,6 +3049,19 @@ class Controller(QObject):
         rights = rights_from_board(board)
         rights_text = f"rights {rights}" if rights else "rights —"
         mine = self._is_my_turn()
+        likely = self.likely_moves()
+        if likely:
+            (move, san, percent), others = likely[0], likely[1 : self.cfg.overlay.arrows]
+            overlay.set_move(
+                move.from_square,
+                move.to_square,
+                san,
+                percent,
+                f"Maia {self.cfg.engine.maia_rating}   {rights_text}",
+                label="LIKELY MOVE",
+                alternatives=[(m.from_square, m.to_square, text, share) for m, text, share in others],
+            )
+            return
         allowed = mine or not self.cfg.overlay.only_my_turn or self.cfg.overlay.show_opponent_best
         if not allowed:
             overlay.set_message("OPPONENT'S TURN", "Waiting for opponent's move…", rights_text)
@@ -2801,11 +3121,18 @@ class Controller(QObject):
         if o.keep_candidates and o.candidates > len(seen):
             candidates = self._candidate_moves(info, seen, o.candidates - len(seen))
         meta = f"{self._engine_meta(info)}   {rights_text}"
+        value = format_eval(info.get("score_cp"), info.get("mate"))
+        if info.get("mate") is None:
+            known = self._mate_known(board)
+            if known is not None:
+                losing = int(known["mate"]) * (1 if board.turn == chess.WHITE else -1) < 0
+                if losing or known.get("best") == move.uci():
+                    value = format_eval(None, known["mate"])
         overlay.set_move(
             move.from_square,
             move.to_square,
             san_of(move),
-            format_eval(info.get("score_cp"), info.get("mate")),
+            value,
             meta,
             label="BEST MOVE" if mine else "OPPONENT'S BEST",
             alternatives=alternatives,

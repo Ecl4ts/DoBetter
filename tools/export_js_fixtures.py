@@ -42,6 +42,12 @@ FONTS = [
     r"C:\Windows\Fonts\seguisym.ttf",
     "/Library/Fonts/Arial Unicode.ttf",
 ]
+LABEL_FONTS = [
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    r"C:\Windows\Fonts\arialbd.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
+]
 LIGHT = (238, 238, 210)
 DARK = (118, 150, 86)
 
@@ -85,12 +91,35 @@ def render_board(board: chess.Board, size: int, flipped: bool) -> Image.Image:
     return image
 
 
-def render_screen(board: chess.Board, board_size: int, flipped: bool, screen=(900, 760), at=(140, 90)) -> tuple[np.ndarray, list[int]]:
+def add_coordinates(image: Image.Image, flipped: bool) -> Image.Image:
+    """Print the ranks down the left edge and the files along the bottom, in
+    the corner of each square and the other square colour, as sites do."""
+    path = next((p for p in LABEL_FONTS if Path(p).exists()), None)
+    if path is None:
+        raise SystemExit("No bold sans font found; add one to LABEL_FONTS.")
+    cell = image.size[0] / 8
+    font = ImageFont.truetype(path, max(8, round(cell * 0.24)))
+    draw = ImageDraw.Draw(image)
+    files = "hgfedcba" if flipped else "abcdefgh"
+    ranks = "12345678" if flipped else "87654321"
+    for row in range(8):
+        fill = DARK if row % 2 == 0 else LIGHT
+        draw.text((round(cell * 0.05), round(row * cell + cell * 0.03)), ranks[row], font=font, fill=fill, anchor="lt")
+    for col in range(8):
+        fill = DARK if (7 + col) % 2 == 0 else LIGHT
+        draw.text((round((col + 1) * cell - cell * 0.05), round(8 * cell - cell * 0.03)), files[col], font=font, fill=fill, anchor="rs")
+    return image
+
+
+def render_screen(
+    board: chess.Board, board_size: int, flipped: bool, screen=(900, 760), at=(140, 90), coordinates=False
+) -> tuple[np.ndarray, list[int]]:
     page = Image.new("RGB", screen, (49, 46, 43))
     draw = ImageDraw.Draw(page)
     draw.rectangle([0, 0, screen[0], 40], fill=(38, 36, 33))
     draw.rectangle([at[0] - 6, at[1] - 6, at[0] + board_size + 5, at[1] + board_size + 5], fill=(60, 58, 54))
-    page.paste(render_board(board, board_size, flipped), at)
+    image = render_board(board, board_size, flipped)
+    page.paste(add_coordinates(image, flipped) if coordinates else image, at)
     return np.array(page), [at[0], at[1], board_size, board_size]
 
 
@@ -183,11 +212,23 @@ def export(stem: str, fen: str, board_size: int, flipped: bool) -> None:
     print(stem, "auto confidence", round(auto.confidence, 3), "refined", refined)
 
 
+def export_screen(stem: str, fen: str, board_size: int, flipped: bool) -> None:
+    """Only the page (with coordinates on the board), for the orientation
+    tests of the coordinate reader and the controller."""
+    screen, rect = render_screen(chess.Board(fen), board_size, flipped, coordinates=True)
+    (OUT / f"{stem}.screen.rgb.gz").write_bytes(gzip.compress(screen.tobytes(), mtime=0))
+    meta = {"fen": fen, "flipped": flipped, "screen": [screen.shape[1], screen.shape[0]], "rect": rect}
+    (OUT / f"{stem}.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     export("start", chess.STARTING_FEN, 560, False)
     export("middlegame", "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP1B1PPP/R2QKB1R w KQ - 0 8", 600, False)
     export("flipped", "2r2rk1/1b2qppp/p3pn2/1p6/3P4/P1NB1Q2/1P3PPP/2R2RK1 b - - 0 18", 480, True)
+    # A pawn endgame whose pieces could be read from either side.
+    export_screen("endgame_white", "8/5p2/5p2/5P2/5KP1/7k/8/8 b - - 0 50", 480, False)
+    export_screen("endgame_black", "8/5p2/5p2/5P2/5KP1/7k/8/8 b - - 0 50", 480, True)
 
 
 if __name__ == "__main__":

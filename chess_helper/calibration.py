@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from .board_locator import BOARD_PIXELS, canonical_board, detect_board, refine_board_rect, warp_board
 from .capture import ScreenCapture
+from .coordinates import read_coordinates
 from .config import Config, DEFAULT_HOTKEYS
 from .theme import ACCENT, DANGER, TEXT_MUTED, make_button, refresh
 from .vision import (
@@ -217,6 +218,9 @@ class BoardSetupDialog(QDialog):
         self.result_rect: Optional[list[int]] = None
         self.result_flipped: bool = cfg.board.flipped
         self.result_user_color: str = cfg.board.user_color
+        # What the board's coordinate labels showed at the bottom when saved
+        # (True = White, None = unreadable).
+        self.result_coordinates: Optional[bool] = None
         self.result_turn: chess.Color = (
             chess.WHITE if cfg.board.side_to_move == "white" else chess.BLACK
         )
@@ -361,6 +365,7 @@ class BoardSetupDialog(QDialog):
             else:
                 rect = self._default_rect()
         self._set_rect(rect)
+        self._guess_bottom()
         self._refresh_preview()
 
     @staticmethod
@@ -379,6 +384,29 @@ class BoardSetupDialog(QDialog):
         if refined is None:
             return list(rect)
         return [refined[0] + ox, refined[1] + oy, refined[2], refined[3]]
+
+    def _read_bottom(self, rect: list[int]) -> Optional[bool]:
+        """The colour the board's coordinate labels show at the bottom inside
+        ``rect`` (True = White), None when there are none to read."""
+        x, y, w, h = rect
+        ox, oy = self.origin
+        sh, sw = self.screen_image.shape[:2]
+        lx, ly = x - ox, y - oy
+        if lx < 0 or ly < 0 or lx + w > sw or ly + h > sh or w < 8 or h < 8:
+            return None
+        try:
+            return read_coordinates(self.screen_image[ly : ly + h, lx : lx + w])
+        except Exception:
+            return None
+
+    def _guess_bottom(self) -> None:
+        """Pick the colour at the bottom (and so the player's colour) from the
+        board's coordinate labels, when it has readable ones."""
+        white_bottom = self._read_bottom(self._snap(self._rect()))
+        if white_bottom is None:
+            return
+        (self._white_bottom if white_bottom else self._black_bottom).setChecked(True)
+        (self._white_user if white_bottom else self._black_user).setChecked(True)
 
     def _default_rect(self) -> list[int]:
         x, y = self.origin
@@ -443,6 +471,7 @@ class BoardSetupDialog(QDialog):
         x, y, w, h = detection.rect
         ox, oy = self.origin
         self._set_rect(self._snap([x + ox, y + oy, w, h]))
+        self._guess_bottom()
         self.status.setProperty("role", "muted")
         refresh(self.status)
         self.status.setText(f"Board found (score {detection.score:.1f}). Fine-tune the edges if needed.")
@@ -460,6 +489,7 @@ class BoardSetupDialog(QDialog):
         self.result_rect = self._snap(self._rect())
         self.result_flipped = self._black_bottom.isChecked()
         self.result_user_color = "white" if self._white_user.isChecked() else "black"
+        self.result_coordinates = self._read_bottom(self.result_rect)
         self.result_turn = chess.WHITE if self._turn_white.isChecked() else chess.BLACK
         self.accept()
 

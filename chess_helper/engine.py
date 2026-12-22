@@ -21,8 +21,8 @@ import chess
 import chess.engine
 from PySide6.QtCore import QObject, Signal
 
-from . import builtin_engine, engine_speed, opening_cache
-from .config import APP_VERSION, EngineConfig, appdata_dir, resource_path
+from . import builtin_engine, engine_speed, lc0, opening_cache
+from .config import APP_VERSION, EngineConfig, appdata_dir, engine_order, resource_path
 from .position import game_over
 
 log = logging.getLogger(__name__)
@@ -36,6 +36,13 @@ _MIN_EXE_SIZE = 100_000
 # unless it is more than REPETITION_MARGIN_CP worse for the side to move.
 REPETITION_DRAW_CP = 10
 REPETITION_MARGIN_CP = 100
+
+# Once Lc0 has failed (no DirectX 12, too little graphics memory, …) it is left
+# out for this long, so not every move waits for it to fail again. Stockfish
+# goes behind a working Lc0 for as long: trying it first would end Lc0, which
+# then has to load its network again on every move.
+RETRY_SECONDS = 120.0
+ENGINE_NAMES = {"stockfish": "Stockfish", "lc0": "Lc0", "builtin": "the built-in engine"}
 
 Position = Union[str, chess.Board]
 
@@ -487,17 +494,24 @@ def _popen_args() -> dict:
     return {}
 
 
+def _network(cfg: EngineConfig) -> str:
+    return str(lc0.network_path(lc0.NETWORKS[cfg.lc0_network]))
+
+
 class EngineBridge(QObject):
     """Runs analysis on a worker thread and reports through Qt signals.
 
     Every payload carries the ``fen`` it was computed for so the GUI can drop
-    results that belong to an older position. A single Stockfish process is
-    kept alive between analyses; it is restarted when the path changes or the
-    process dies.
+    results that belong to an older position, and the ``engine_kind`` that
+    answered. The engines are tried in the user's order (config.engine_order);
+    when one fails, ``fell_back`` says which one takes over. One engine
+    process, Stockfish or Lc0, is kept alive between analyses; it is restarted
+    when the program changes or the process dies.
     """
 
     info = Signal(dict)
     finished = Signal(dict)
+    fell_back = Signal(str)
     failed = Signal(str)
 
     def __init__(
@@ -520,6 +534,9 @@ class EngineBridge(QObject):
         self._engine_path = ""
         self._engine_options: dict = {}
         self._engine_name = "Stockfish"
+        self._failed_at: dict[str, float] = {}
+        # An Lc0 that has not answered yet, and the network it is loading.
+        self._loading: Optional[tuple[chess.engine.SimpleEngine, str]] = None
         self._analysis_lock = threading.Lock()
         self._analysis: Optional[chess.engine.SimpleAnalysisResult] = None
         self._closed = False
@@ -563,6 +580,63 @@ class EngineBridge(QObject):
             except Exception:
                 pass
 
+    def available_engines(self, cfg: EngineConfig) -> list[tuple[str, str]]:
+        """(kind, program) of the engines that can be used now, best first."""
+        found = []
+        for kind in engine_order(cfg):
+            path = ""
+            if kind == "stockfish":
+                path = find_stockfish(cfg.stockfish_path)
+            elif kind == "lc0" and lc0.lc0_ready(cfg):
+                if not self._failed_lately("lc0"):
+                    path = lc0.find_lc0()
+            if path or kind == "builtin":
+                found.append((kind, path))
+        kinds = [kind for kind, _path in found]
+        if kinds[:2] == ["stockfish", "lc0"] and self._failed_lately("stockfish"):
+            found[:2] = found[1], found[0]
+        return found
+
+    def _failed_lately(self, kind: str) -> bool:
+        failed_at = self._failed_at.get(kind)
+        return failed_at is not None and time.monotonic() - failed_at <= RETRY_SECONDS
+
+    def _drop_loading(self, network: str = "") -> None:
+        """End an Lc0 that is still loading, unless ``network`` is what it loads.
+        That takes seconds and can't be interrupted, and whatever is wanted
+        now would have to wait for it."""
+        loading = self._loading
+        if loading is not None and loading[1] != network:
+            loading[0].close()
+
+    def settings_changed(self, cfg: EngineConfig) -> None:
+        """Give Lc0 a new chance and, when it is the engine to use, load its
+        network now: that takes seconds the first move would have to wait for."""
+        self._failed_at.clear()
+        kind, path = self.available_engines(cfg)[0]
+        self._drop_loading(_network(cfg) if kind == "lc0" else "")
+        if self._closed or kind != "lc0":
+            return
+        limits = EngineConfig(**vars(cfg))
+        threading.Thread(
+            target=self._warm_up, args=(self._generation, path, limits), name="engine-warm-up", daemon=True
+        ).start()
+
+    def _warm_up(self, gen: int, path: str, cfg: EngineConfig) -> None:
+        with self._engine_lock:
+            if self._closed or gen != self._generation:
+                return
+            try:
+                engine = self._ensure_engine(path, cfg, "lc0")
+                # A search asked for meanwhile loads the network by itself.
+                if self._loading is not None and gen == self._generation:
+                    engine.analyse(chess.Board(), chess.engine.Limit(nodes=1))
+                    self._loading = None
+            except Exception as exc:
+                # The next analysis runs into the same problem and reports it.
+                log.info("Lc0 could not be loaded ahead of time: %s", exc)
+                self._close_engine()
+
     def analyze(self, position: Position, cfg: EngineConfig, avoid_repetition: bool = False) -> None:
         """Analyse ``position``: a FEN, or a Board with the moves that led to it
         (so repetitions count). With ``avoid_repetition``, a move that plays on
@@ -574,13 +648,13 @@ class EngineBridge(QObject):
         self._cancel = threading.Event()
         gen = self._generation
         cancel = self._cancel
-        path = "" if cfg.kind == "builtin" else find_stockfish(cfg.stockfish_path)
-        kind = "stockfish" if path else "builtin"
+        engines = self.available_engines(cfg)
+        self._drop_loading(_network(cfg) if engines[0][0] == "lc0" else "")
         # Snapshot the limits so a settings change mid-search cannot race.
         limits = EngineConfig(**vars(cfg))
         self._thread = threading.Thread(
             target=self._run,
-            args=(gen, cancel, board, limits, path, kind, avoid_repetition),
+            args=(gen, cancel, board, limits, engines, avoid_repetition),
             name="engine-analysis",
             daemon=True,
         )
@@ -592,12 +666,13 @@ class EngineBridge(QObject):
         ``position`` (a FEN, or a Board with its moves) has the opponent to move. Their most likely
         replies are analysed with the normal limits and cached, so the next
         ``analyze`` of the position they actually reach can answer at once.
-        Any ``analyze`` or ``stop`` call interrupts it.
+        Any ``analyze`` or ``stop`` call interrupts it. Only Stockfish does
+        this: Lc0 would keep the graphics card busy while the user waits.
         """
         if self._closed:
             return
-        path = "" if cfg.kind == "builtin" else find_stockfish(cfg.stockfish_path)
-        if not path:
+        kind, path = self.available_engines(cfg)[0]
+        if kind != "stockfish":
             self.stop()
             return
         board = _as_board(position)
@@ -623,6 +698,7 @@ class EngineBridge(QObject):
         """Stop analysis and close the engine process (call on quit)."""
         self._closed = True
         self.stop()
+        self._drop_loading()
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout)
@@ -644,29 +720,34 @@ class EngineBridge(QObject):
         cancel: threading.Event,
         board: chess.Board,
         cfg: EngineConfig,
-        path: str,
-        kind: str,
+        engines: list[tuple[str, str]],
         avoid: bool = False,
     ) -> None:
-        if kind == "stockfish":
+        """Try ``engines`` in order; the last one is always the built-in."""
+        for i, (kind, path) in enumerate(engines):
             try:
-                self._run_stockfish(gen, cancel, board, cfg, path, avoid)
+                if kind == "builtin":
+                    self._run_builtin(gen, cancel, board, cfg, avoid)
+                else:
+                    self._run_uci(gen, cancel, board, cfg, kind, path, avoid)
                 return
             except Exception as exc:
-                log.warning("Stockfish analysis failed: %s", exc)
+                log.warning("%s analysis failed: %s", kind, exc, exc_info=kind == "builtin")
                 if not self._active(gen, cancel):
                     return
-                self.failed.emit(f"Stockfish failed ({exc or type(exc).__name__}). Using the built-in engine.")
-        try:
-            self._run_builtin(gen, cancel, board, cfg, avoid)
-        except Exception as exc:
-            log.exception("Built-in analysis failed")
-            if self._active(gen, cancel):
-                self.failed.emit(f"Analysis failed: {exc}")
+                if kind == "builtin":
+                    self.failed.emit(f"Analysis failed: {exc}")
+                    return
+                self._failed_at[kind] = time.monotonic()
+                self.fell_back.emit(
+                    f"{ENGINE_NAMES[kind]} failed ({exc or type(exc).__name__})."
+                    f" Using {ENGINE_NAMES[engines[i + 1][0]]}."
+                )
 
-    # ---- Stockfish ------------------------------------------------------
+    # ---- Stockfish and Lc0 ----------------------------------------------
     def _close_engine(self) -> None:
         engine, self._engine = self._engine, None
+        self._loading = None
         self._engine_path = ""
         self._engine_options = {}
         if engine is None:
@@ -676,27 +757,42 @@ class EngineBridge(QObject):
         except Exception:
             pass
 
-    def _ensure_engine(self, path: str, cfg: EngineConfig) -> chess.engine.SimpleEngine:
-        if self._engine is not None and self._engine_path != path:
+    def _ensure_engine(self, path: str, cfg: EngineConfig, kind: str = "stockfish") -> chess.engine.SimpleEngine:
+        network = _network(cfg) if kind == "lc0" else ""
+        if self._engine is not None and (
+            self._engine_path != path
+            # A running Lc0 keeps answering with the network it started with.
+            or self._engine_options.get("WeightsFile", "") != network
+        ):
             self._close_engine()
         if self._engine is None:
-            self._engine = chess.engine.SimpleEngine.popen_uci(path, timeout=15.0, **_popen_args())
+            if kind == "lc0":
+                # A slow disk or graphics driver can keep it busy at first.
+                self._engine = lc0.start(path, timeout=60.0, **_popen_args())
+                self._loading = (self._engine, network)
+            else:
+                self._engine = chess.engine.SimpleEngine.popen_uci(path, timeout=15.0, **_popen_args())
             self._engine_path = path
             self._engine_options = {}
-            name = str(self._engine.id.get("name", "") or "Stockfish")
-            self._engine_name = name.split(" by ")[0].strip() or "Stockfish"
+            name = str(self._engine.id.get("name", "") or ENGINE_NAMES[kind])
+            self._engine_name = name.split(" by ")[0].strip() or ENGINE_NAMES[kind]
         wanted = {}
         options = self._engine.options
-        if "Threads" in options:
+        if kind == "lc0":
+            # Its own thread count suits the graphics card best.
+            wanted["WeightsFile"] = network
+        elif "Threads" in options:
             wanted["Threads"] = max(options["Threads"].min or 1, min(options["Threads"].max or 1, cfg.threads))
         if "Hash" in options:
             wanted["Hash"] = max(options["Hash"].min or 1, min(options["Hash"].max or 1, cfg.hash_mb))
         if "SyzygyPath" in options:
             folder = syzygy_folder(getattr(cfg, "syzygy_path", ""))
+            # "No tablebases" is "<empty>" for Stockfish and "" for Lc0.
+            unset = options["SyzygyPath"].default or ("" if kind == "lc0" else "<empty>")
             if folder == "<empty>":
-                folder = options["SyzygyPath"].default or "<empty>"
+                folder = unset
             # Leave the option alone until tablebases are set up once.
-            if folder != (options["SyzygyPath"].default or "<empty>") or "SyzygyPath" in self._engine_options:
+            if folder != unset or "SyzygyPath" in self._engine_options:
                 wanted["SyzygyPath"] = folder
         changed = {k: v for k, v in wanted.items() if self._engine_options.get(k) != v}
         if changed:
@@ -704,24 +800,29 @@ class EngineBridge(QObject):
             self._engine_options.update(changed)
         return self._engine
 
-    def _run_stockfish(
+    def _run_uci(
         self,
         gen: int,
         cancel: threading.Event,
         board: chess.Board,
         cfg: EngineConfig,
+        kind: str,
         path: str,
         avoid: bool = False,
     ) -> None:
         fen = board.fen()
+        stockfish = kind == "stockfish"
         limit = chess.engine.Limit(
-            depth=max(1, cfg.depth),
+            # Lc0 counts depth differently (5 to 7 is a long search), so it
+            # only gets the time.
+            depth=max(1, cfg.depth) if stockfish else None,
             time=max(0.1, cfg.movetime_ms / 1000.0),
         )
         multipv = max(1, min(cfg.multipv, board.legal_moves.count() or 1))
         # Remembered answers were worked out without this game's moves, which
         # only matters once a position has come up twice.
-        remember = cfg.opening_cache and not _history_repeats(board)
+        # The memory, the thinking ahead and the speed model are Stockfish's.
+        remember = stockfish and cfg.opening_cache and not _history_repeats(board)
         if remember and self._answer_from_openings(gen, cancel, board, fen, cfg, multipv, avoid):
             return
         lines: dict[int, dict] = {}
@@ -734,7 +835,7 @@ class EngineBridge(QObject):
         with self._engine_lock:
             if not self._active(gen, cancel):
                 return
-            hit = self._take_pondered(board, cfg, multipv)
+            hit = self._take_pondered(board, cfg, multipv) if stockfish else None
             if hit is not None:
                 warm_start = True
                 payload = self._payload(hit["lines"], fen)
@@ -751,8 +852,10 @@ class EngineBridge(QObject):
                 if pondered:
                     break
                 try:
-                    engine = self._ensure_engine(path, cfg)
+                    engine = self._ensure_engine(path, cfg, kind)
                     self._last_engine = self._engine_name
+                    if not self._active(gen, cancel):
+                        return
                     with engine.analysis(board, limit, multipv=multipv) as analysis:
                         with self._analysis_lock:
                             self._analysis = analysis
@@ -760,11 +863,12 @@ class EngineBridge(QObject):
                             if not self._active(gen, cancel):
                                 analysis.stop()
                             for raw in analysis:
+                                self._loading = None  # it answers
                                 if not self._active(gen, cancel):
                                     analysis.stop()
                                     break
-                                info = self._parse_info(raw, self._engine_name)
-                                if info is None:
+                                info = self._parse_info(raw, self._engine_name, kind)
+                                if info is None or self._provisional(raw, info, lines):
                                     continue
                                 lines[info["multipv"]] = info
                                 if (
@@ -786,13 +890,16 @@ class EngineBridge(QObject):
                     break
                 except (chess.engine.EngineTerminatedError, chess.engine.EngineError, OSError):
                     # The process died or misbehaved; start a fresh one once.
+                    problem = lc0.problem(self._engine)
                     self._close_engine()
                     if attempt == 2 or not self._active(gen, cancel):
+                        if problem:
+                            raise RuntimeError(problem)
                         raise
                     lines.clear()
                     depth_times.clear()
             if avoid and lines and self._active(gen, cancel):
-                other = self._play_on(gen, cancel, board, cfg, path, limit, multipv, lines)
+                other = self._play_on(gen, cancel, board, cfg, kind, path, limit, multipv, lines)
                 if other is not None:
                     lines = other
                     avoided = True
@@ -802,14 +909,14 @@ class EngineBridge(QObject):
             return
         payload = self._payload(lines, fen)
         if payload is None:
-            raise RuntimeError("Stockfish returned no analysis")
+            raise RuntimeError("it gave no answer")
         payload["final"] = True
         if pondered:
             payload["pondered"] = True
         if avoided:
             payload["avoided_repetition"] = True
         self.finished.emit(payload)
-        if pondered:
+        if pondered or not stockfish:
             return
         # The search ran to its limits: remember it and what it cost. A line
         # picked to dodge a repetition only fits this game, so it is not kept.
@@ -832,6 +939,7 @@ class EngineBridge(QObject):
         cancel: threading.Event,
         board: chess.Board,
         cfg: EngineConfig,
+        kind: str,
         path: str,
         limit: chess.engine.Limit,
         multipv: int,
@@ -862,9 +970,9 @@ class EngineBridge(QObject):
                 others.append(move)
         if not others:
             return None
-        engine = self._ensure_engine(path, cfg)
+        engine = self._ensure_engine(path, cfg, kind)
         count = max(1, min(multipv, len(others)))
-        found, complete = self._search(engine, board, limit, count, gen, cancel, root_moves=others)
+        found, complete = self._search(engine, board, limit, count, gen, cancel, root_moves=others, kind=kind)
         if not found or not complete:
             return None
         top = found[min(found)]
@@ -963,6 +1071,7 @@ class EngineBridge(QObject):
         gen: int,
         cancel: threading.Event,
         root_moves: Optional[list[chess.Move]] = None,
+        kind: str = "stockfish",
     ) -> tuple[dict[int, dict], bool]:
         """Run one silent search. Returns its lines and whether it hit the limit."""
         lines: dict[int, dict] = {}
@@ -976,8 +1085,8 @@ class EngineBridge(QObject):
                     if not self._active(gen, cancel):
                         analysis.stop()
                         break
-                    info = self._parse_info(raw, self._engine_name)
-                    if info is not None:
+                    info = self._parse_info(raw, self._engine_name, kind)
+                    if info is not None and not self._provisional(raw, info, lines):
                         lines[info["multipv"]] = info
             finally:
                 with self._analysis_lock:
@@ -1051,7 +1160,13 @@ class EngineBridge(QObject):
         self._save_stores()
 
     @staticmethod
-    def _parse_info(raw: dict, engine_name: str) -> Optional[dict]:
+    def _provisional(raw: dict, info: dict, lines: dict[int, dict]) -> bool:
+        """A score Stockfish only knows a bound for (it is searching that
+        depth again): skip it while the line has an exact one."""
+        return bool(raw.get("lowerbound") or raw.get("upperbound")) and info["multipv"] in lines
+
+    @staticmethod
+    def _parse_info(raw: dict, engine_name: str, kind: str = "stockfish") -> Optional[dict]:
         pv = raw.get("pv") or []
         if not pv:
             return None
@@ -1075,6 +1190,7 @@ class EngineBridge(QObject):
             "tbhits": int(raw.get("tbhits", 0) or 0),
             "pv": [m.uci() for m in pv],
             "engine": engine_name,
+            "engine_kind": kind,
             "final": False,
         }
 
@@ -1107,6 +1223,7 @@ class EngineBridge(QObject):
             last = dict(info)
             payload = dict(info)
             payload["engine"] = "Built-in engine"
+            payload["engine_kind"] = "builtin"
             payload["multipv"] = 1
             payload["lines"] = [dict(line) for line in info.get("lines") or [info]]
             payload["final"] = False
@@ -1135,6 +1252,7 @@ class EngineBridge(QObject):
         if not result.get("best_move"):
             raise RuntimeError("No legal move found")
         result["engine"] = "Built-in engine"
+        result["engine_kind"] = "builtin"
         result["multipv"] = 1
         lines = result.get("lines") or []
         if not lines or lines[0].get("best_move") != result["best_move"]:

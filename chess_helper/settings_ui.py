@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -30,15 +30,19 @@ from PySide6.QtWidgets import (
 )
 
 from .config import (
+    ENGINE_ORDER,
     HOTKEY_LABELS,
+    MAIA_RATINGS,
     MAX_CANDIDATES,
     THINK_TIME_STEPS_MS,
     SOUND_EVENTS,
     Config,
+    EngineConfig,
     appdata_dir,
+    engine_order,
     format_think_time,
 )
-from . import engine_speed, opening_cache, sounds
+from . import engine_speed, lc0, opening_cache, sounds
 from .engine import (
     STOCKFISH_GITHUB_URL,
     BUILDS_BY_KEY,
@@ -51,7 +55,20 @@ from .engine import (
     tablebase_count,
 )
 from .hotkeys import hotkey_available, key_name_for_vk, normalise_hotkey
-from .theme import ACCENT, DANGER, DISABLED, TEXT_MUTED, make_button, refresh
+from .lc0_download import Lc0Downloader
+from .theme import (
+    ACCENT,
+    BORDER,
+    CONTROL_HOVER,
+    DANGER,
+    DISABLED,
+    FIELD_BG,
+    TEXT,
+    TEXT_MUTED,
+    TEXT_STRONG,
+    make_button,
+    refresh,
+)
 from .widgets import Card
 
 
@@ -320,6 +337,162 @@ class SliderRow(QWidget):
         return self._values[position] if self._values else position
 
 
+def _link(url: str) -> str:
+    return f'<a href="{url}" style="color: {ACCENT};">{url}</a>'
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / 1_000_000:.0f} MB"
+
+
+class PriorityList(QWidget):
+    """Rows to drag into order; the top one comes first.
+
+    With the keyboard: Up / Down picks a row, Ctrl+Up / Ctrl+Down moves it.
+    """
+
+    changed = Signal()
+    _ROW = 34
+
+    def __init__(self, names: dict[str, str], order: Sequence[str]) -> None:
+        super().__init__()
+        self._names = names
+        self._order = list(order)
+        self._status: dict[str, tuple[str, str]] = {}
+        self._current = 0
+        self._drag_y: Optional[float] = None  # top of the row being dragged
+        self._grab = 0.0
+        self.setFixedHeight(self._ROW * len(self._order) + 2)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setAccessibleName("Engine priority")
+        self._describe()
+
+    def order(self) -> list[str]:
+        return list(self._order)
+
+    def set_order(self, order: Sequence[str]) -> None:
+        if list(order) != self._order:
+            self._order = list(order)
+            self._moved()
+
+    def set_status(self, key: str, text: str, colour: str) -> None:
+        self._status[key] = (text, colour)
+        self._describe()
+        self.update()
+
+    def _describe(self) -> None:
+        self.setAccessibleDescription(
+            ", ".join(
+                f"{i}. {self._names[key]} {self._status.get(key, ('', ''))[0]}".strip()
+                for i, key in enumerate(self._order, start=1)
+            )
+        )
+
+    def _moved(self) -> None:
+        self._describe()
+        self.update()
+        self.changed.emit()
+
+    def _move_current(self, to: int) -> None:
+        to = max(0, min(len(self._order) - 1, to))
+        if to != self._current:
+            self._order.insert(to, self._order.pop(self._current))
+            self._current = to
+            self._moved()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        y = event.position().y() - 1
+        self._current = max(0, min(len(self._order) - 1, int(y // self._ROW)))
+        self._grab = y - self._current * self._ROW
+        self._drag_y = float(self._current * self._ROW)
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_y is None:
+            return
+        last = (len(self._order) - 1) * self._ROW
+        self._drag_y = max(0.0, min(float(last), event.position().y() - 1 - self._grab))
+        self._move_current(round(self._drag_y / self._ROW))
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_y = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.update()
+
+    def keyPressEvent(self, event) -> None:
+        step = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(event.key())
+        if step is None or self._drag_y is not None:
+            super().keyPressEvent(event)
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._move_current(self._current + step)
+        else:
+            self._current = max(0, min(len(self._order) - 1, self._current + step))
+            self.update()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(QPen(QColor(BORDER), 1))
+        painter.setBrush(QColor(FIELD_BG))
+        painter.drawRoundedRect(frame, 6, 6)
+        dragging = self._drag_y is not None
+        for i in range(1, len(self._order)):
+            y = i * self._ROW + 0.5
+            painter.drawLine(QPointF(1, y), QPointF(self.width() - 1, y))
+        for i, key in enumerate(self._order):
+            if not (dragging and i == self._current):
+                self._paint_row(painter, i, key, i * self._ROW, not dragging and self.hasFocus() and i == self._current)
+        if dragging:
+            self._paint_row(painter, self._current, self._order[self._current], self._drag_y, True)
+        painter.end()
+
+    def _paint_row(self, painter: QPainter, index: int, key: str, top: float, lifted: bool) -> None:
+        row = QRectF(1, top + 1, self.width() - 2, self._ROW)
+        on = self.isEnabled()
+        painter.setPen(Qt.PenStyle.NoPen)
+        if lifted:
+            painter.setBrush(QColor(CONTROL_HOVER))
+            painter.drawRoundedRect(row.adjusted(1, 1, -1, -1), 5, 5)
+        painter.setBrush(QColor(TEXT_MUTED if on else DISABLED))
+        for x in (0, 5):
+            for y in (-5, 0, 5):
+                painter.drawEllipse(QPointF(row.left() + 13 + x, row.center().y() + y), 1.3, 1.3)
+        middle = Qt.AlignmentFlag.AlignVCenter
+        painter.setPen(QColor(TEXT_MUTED if on else DISABLED))
+        painter.drawText(row.adjusted(30, 0, 0, 0), middle | Qt.AlignmentFlag.AlignLeft, str(index + 1))
+        painter.setPen(QColor((TEXT_STRONG if lifted else TEXT) if on else DISABLED))
+        painter.drawText(row.adjusted(48, 0, 0, 0), middle | Qt.AlignmentFlag.AlignLeft, self._names[key])
+        text, colour = self._status.get(key, ("", TEXT_MUTED))
+        painter.setPen(QColor(colour if on else DISABLED))
+        painter.drawText(row.adjusted(0, 0, -12, 0), middle | Qt.AlignmentFlag.AlignRight, text)
+
+
+# What the engine dropdown's choices do.
+ENGINE_HELP = {
+    "auto": "Uses the first engine in your order that works. If it fails, the next one takes over.",
+    "stockfish": "Uses Stockfish. If it can't run, the next engine in your order takes over.",
+    "lc0": "Uses Lc0, which runs on your graphics card. If it can't run, the next engine in your order takes over.",
+    "maia": "Shows the move your opponent will likely play. In a game review it shows what a player of the "
+    "chosen rating would have played. Your own suggestions come from the first engine in your order.",
+    "builtin": "Uses only the built-in engine.",
+}
+
+
 class SettingsDialog(QDialog):
     """Edits a :class:`Config` in place when the user saves.
 
@@ -353,6 +526,8 @@ class SettingsDialog(QDialog):
         self.resize(760, 820)
         self.setMinimumSize(680, 620)
         self._download: Optional[StockfishDownloader] = None
+        self._lc0_download: Optional[Lc0Downloader] = None
+        self._lc0_kind = ""  # "lc0" or "maia": what is being downloaded
         self._probe_timer = QTimer(self)
         self._probe_timer.setSingleShot(True)
         self._probe_timer.setInterval(350)
@@ -423,23 +598,41 @@ class SettingsDialog(QDialog):
     def _build_engine_section(self) -> None:
         card, layout = self._card(
             "Engine",
-            "Stockfish is far stronger. The built-in engine needs nothing installed but is much weaker, "
-            "so it has its own, lower limits.",
+            "Stockfish and Lc0 are far stronger than the built-in engine, which needs nothing installed "
+            "and has its own, lower limits. Move ratings, accuracy and the eval bar use Stockfish whenever it is installed.",
         )
         row = QHBoxLayout()
         row.addWidget(QLabel("Engine"))
         row.addStretch(1)
         self.engine_kind = QComboBox()
         self.engine_kind.setFixedWidth(260)
-        self.engine_kind.addItem("Auto (Stockfish, else built-in)", "auto")
+        self.engine_kind.addItem("Auto (my order)", "auto")
         self.engine_kind.addItem("Stockfish", "stockfish")
+        self.engine_kind.addItem("Lc0 (Leela Chess Zero)", "lc0")
+        self.engine_kind.addItem("Maia (likely human moves)", "maia")
         self.engine_kind.addItem("Built-in", "builtin")
         idx = self.engine_kind.findData(self.cfg.engine.kind)
         self.engine_kind.setCurrentIndex(max(0, idx))
         self.engine_kind.currentIndexChanged.connect(self._engine_changed)
         row.addWidget(self.engine_kind)
         layout.addLayout(row)
+        self.engine_help = QLabel("")
+        self.engine_help.setProperty("role", "small")
+        self.engine_help.setWordWrap(True)
+        layout.addWidget(self.engine_help)
 
+        layout.addWidget(self._micro("Engine priority"))
+        self.priority = PriorityList(
+            {"stockfish": "Stockfish", "lc0": "Lc0", "builtin": "Built-in"}, self.cfg.engine.priority
+        )
+        self.priority.setToolTip(
+            "Drag the engines into the order you want: the top one is tried first. "
+            "The built-in engine always works, so engines below it are not used."
+        )
+        self.priority.changed.connect(self._engine_changed)
+        layout.addWidget(self.priority)
+
+        layout.addSpacing(4)
         layout.addWidget(self._micro("Stockfish"))
         path_row = QHBoxLayout()
         self.path_edit = QLineEdit(self.cfg.engine.stockfish_path)
@@ -492,7 +685,8 @@ class SettingsDialog(QDialog):
             30,
             self.cfg.engine.depth,
             formatter=lambda v: f"{v} ply",
-            tooltip="Stockfish stops at this depth or the think time, whichever comes first.",
+            tooltip="Stockfish stops at this depth or the think time, whichever comes first. "
+            "Lc0 uses only the think time.",
             marked=True,
         )
         layout.addWidget(self.depth_row)
@@ -621,6 +815,33 @@ class SettingsDialog(QDialog):
         ]
 
         layout.addSpacing(4)
+        layout.addWidget(self._micro("Lc0 (Leela Chess Zero)"))
+        self.lc0_network = QComboBox()
+        for key, label in (
+            ("small", "Small: fastest"),
+            ("medium", "Medium: recommended"),
+            ("large", "Large: for fast graphics cards"),
+        ):
+            self.lc0_network.addItem(f"{label} ({_megabytes(lc0.NETWORKS[key].size)})", key)
+        self.lc0_network.setCurrentIndex(self.lc0_network.findData(self.cfg.engine.lc0_network))
+        self.lc0_network.setToolTip(
+            "The network Lc0 plays with. A bigger one judges positions better but looks at fewer of them."
+        )
+        self._lc0_parts: dict[str, tuple] = {}
+        self._add_lc0_row(layout, "lc0", "Network", self.lc0_network)
+
+        layout.addSpacing(4)
+        layout.addWidget(self._micro("Maia"))
+        self.maia_rating = QComboBox()
+        for rating in MAIA_RATINGS:
+            self.maia_rating.addItem(str(rating), rating)
+        self.maia_rating.setCurrentIndex(self.maia_rating.findData(self.cfg.engine.maia_rating))
+        self.maia_rating.setToolTip(
+            "Maia plays like people of this Lichess rating. For your opponent's likely moves, pick the one closest to theirs."
+        )
+        self._add_lc0_row(layout, "maia", "Rating", self.maia_rating)
+
+        layout.addSpacing(4)
         layout.addWidget(self._micro("Built-in engine"))
         self.builtin_depth_row = SliderRow(
             "Search depth",
@@ -643,7 +864,6 @@ class SettingsDialog(QDialog):
         )
         layout.addWidget(self.builtin_time_row)
         self._link_recommendations("builtin", self.builtin_depth_row, self.builtin_time_row, 8)
-        self._builtin_widgets: list[QWidget] = [self.builtin_depth_row, self.builtin_time_row]
         self._engine_changed()
 
     def _build_capture_section(self) -> None:
@@ -809,7 +1029,8 @@ class SettingsDialog(QDialog):
         feedback_label.setMinimumWidth(150)
         feedback_tip = (
             "After a move, a badge on its square grades it (best, excellent, good, book, "
-            "inaccuracy, mistake, blunder) and the panel names the better move. Needs Stockfish."
+            "inaccuracy, mistake, blunder) and the panel names the better move. "
+            "Your moves and the opponent's moves can both be rated. Needs Stockfish."
         )
         feedback_label.setToolTip(feedback_tip)
         feedback_row.addWidget(feedback_label)
@@ -817,7 +1038,7 @@ class SettingsDialog(QDialog):
         self.move_feedback.setFixedHeight(30)
         self.move_feedback.setFixedWidth(260)
         self.move_feedback.setToolTip(feedback_tip)
-        for key, text in (("off", "Off"), ("mine", "My moves"), ("both", "Both sides")):
+        for key, text in (("off", "Off"), ("mine", "Only my moves"), ("both", "My moves and the opponent's")):
             self.move_feedback.addItem(text, key)
         self.move_feedback.setCurrentIndex(max(0, self.move_feedback.findData(self.cfg.overlay.move_feedback)))
         feedback_row.addWidget(self.move_feedback)
@@ -1101,18 +1322,24 @@ class SettingsDialog(QDialog):
         time_row.slider.valueChanged.connect(time_changed)
         depth_row.slider.valueChanged.connect(depth_changed)
 
+    def _engine_order(self) -> list[str]:
+        """The engines that would be tried with what is chosen now."""
+        return engine_order(EngineConfig(kind=self.engine_kind.currentData(), priority=self.priority.order()))
+
     def _engine_changed(self) -> None:
         kind = self.engine_kind.currentData()
-        stockfish = kind in ("auto", "stockfish")
-        builtin = kind in ("auto", "builtin")
+        self.engine_help.setText(ENGINE_HELP[kind])
+        self.priority.setEnabled(kind != "builtin")
+        # The limits here are shared by Stockfish and Lc0. The built-in
+        # engine's always apply: it is the last resort of every choice.
+        stockfish = self._engine_order() != ["builtin"]
         downloading = self._download is not None
         for widget in self._stockfish_widgets:
             widget.setEnabled(stockfish or (widget is self.download_button and downloading))
         if downloading:
             self.build_choice.setEnabled(False)
-        for widget in self._builtin_widgets:
-            widget.setEnabled(builtin)
         self._refresh_stockfish_status()
+        self._refresh_lc0_status()
 
     def _set_status(self, text: str, colour: str) -> None:
         self.stockfish_status.setText(text)
@@ -1121,7 +1348,25 @@ class SettingsDialog(QDialog):
     def _chosen_build(self):
         return BUILDS_BY_KEY.get(self.build_choice.currentData(), self._detected_build)
 
+    def _refresh_priority(self) -> None:
+        """Say next to each engine whether it can be used."""
+        network = self.lc0_network.currentData()
+        ready = {
+            "stockfish": bool(find_stockfish(self.path_edit.text().strip())),
+            "lc0": lc0.lc0_ready(EngineConfig(lc0_network=network)),
+            "builtin": True,
+        }
+        order = self.priority.order()
+        for key in ENGINE_ORDER:
+            if order.index(key) > order.index("builtin"):
+                self.priority.set_status(key, "Not used", TEXT_MUTED)
+            else:
+                self.priority.set_status(
+                    key, "Ready" if ready[key] else "Not installed", ACCENT if ready[key] else TEXT_MUTED
+                )
+
     def _refresh_stockfish_status(self) -> None:
+        self._refresh_priority()
         if self._download is not None:
             return
         kind = self.engine_kind.currentData()
@@ -1132,14 +1377,14 @@ class SettingsDialog(QDialog):
         problem = stockfish_hint_problem(hint)
         found = find_stockfish(hint)
         if problem:
-            text = f"{problem} Auto-detected instead: {found}" if found else f"{problem} The built-in engine will be used."
+            text = f"{problem} Auto-detected instead: {found}" if found else f"{problem} Another engine will be used."
             colour = DANGER
         elif found:
             text, colour = f"Found: {found}", ACCENT
         else:
             text = (
                 "Stockfish not found — click Download…, or choose the Stockfish program. "
-                "Until then the built-in engine is used."
+                "Until then another engine is used."
             )
             colour = TEXT_MUTED
         build = self._chosen_build()
@@ -1205,14 +1450,6 @@ class SettingsDialog(QDialog):
 
     def _confirm_download(self) -> bool:
         """Ask before downloading, showing exactly where the file comes from."""
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Download Stockfish?")
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setText(
-            "DoBetter will download the official Stockfish engine from GitHub:<br><br>"
-            f'<a href="{STOCKFISH_GITHUB_URL}">{STOCKFISH_GITHUB_URL}</a>'
-        )
         build = self._chosen_build()
         mismatch = (
             f"\n\nThis is not the build for this computer ({self._detected_build.label}), "
@@ -1220,11 +1457,23 @@ class SettingsDialog(QDialog):
             if build is not self._detected_build
             else ""
         )
-        box.setInformativeText(
+        return self._ask_download(
+            "Download Stockfish?",
+            "DoBetter will download the official Stockfish engine from GitHub:<br><br>"
+            + _link(STOCKFISH_GITHUB_URL),
             f"Build: {build.label}\nFile: {build.file} (latest release)\n\n"
             "It is saved in DoBetter's settings folder and used instead of the built-in engine."
-            f"{mismatch}\n\nDo you want to download it?"
+            f"{mismatch}\n\nDo you want to download it?",
         )
+
+    def _ask_download(self, title: str, text: str, details: str) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(title)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(text)
+        # Rich text here too, where a plain line break is just a space.
+        box.setInformativeText(details.replace("\n", "<br>"))
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         for label in box.findChildren(QLabel):
             label.setOpenExternalLinks(True)
@@ -1258,6 +1507,140 @@ class SettingsDialog(QDialog):
         else:
             self._set_status(f"Download failed: {message}", DANGER)
 
+    # ---- Lc0 and Maia ----------------------------------------------------
+    def _add_lc0_row(self, layout: QVBoxLayout, kind: str, label: str, choice: QComboBox) -> None:
+        row = QHBoxLayout()
+        row.addWidget(QLabel(label))
+        choice.setFixedHeight(30)
+        choice.currentIndexChanged.connect(lambda _i: self._engine_changed())
+        row.addWidget(choice, 1)
+        button = make_button("Download…", "secondary", 30)
+        button.clicked.connect(lambda: self._lc0_clicked(kind))
+        row.addWidget(button)
+        layout.addLayout(row)
+        status = QLabel("")
+        status.setProperty("role", "small")
+        status.setWordWrap(True)
+        layout.addWidget(status)
+        progress = QProgressBar()
+        progress.setRange(0, 100)
+        progress.setFixedHeight(8)
+        progress.hide()
+        layout.addWidget(progress)
+        self._lc0_parts[kind] = (button, status, progress)
+
+    def _lc0_items(self, kind: str) -> list[lc0.Item]:
+        """The networks to install: the chosen one for Lc0, all of Maia's
+        (they are small, so another rating is there at once)."""
+        if kind == "maia":
+            return list(lc0.MAIA.values())
+        return [lc0.NETWORKS[self.lc0_network.currentData()]]
+
+    def _set_lc0_status(self, kind: str, text: str, colour: str) -> None:
+        status = self._lc0_parts[kind][1]
+        status.setText(text)
+        status.setStyleSheet(f"color: {colour};")
+
+    def _refresh_lc0_status(self) -> None:
+        for kind, (button, _status, _progress) in self._lc0_parts.items():
+            if self._lc0_download is not None:
+                # One download at a time: both would fetch the same program.
+                button.setEnabled(kind == self._lc0_kind)
+                if kind == self._lc0_kind:
+                    continue
+            else:
+                button.setEnabled(True)
+            missing = lc0.missing(self._lc0_items(kind))
+            button.setVisible(bool(missing))
+            if not lc0.program_downloadable() and not lc0.find_lc0():
+                self._set_lc0_status(
+                    kind, "Lc0 was not found. Install it with your package manager first.", TEXT_MUTED
+                )
+            elif missing:
+                size = _megabytes(sum(item.size for item in missing))
+                self._set_lc0_status(kind, f"Not installed. The download is {size}.", TEXT_MUTED)
+            else:
+                self._set_lc0_status(
+                    kind,
+                    "Ready. Runs on the processor and needs very little of it."
+                    if kind == "maia"
+                    else "Ready. Runs on your graphics card.",
+                    ACCENT,
+                )
+
+    def _lc0_clicked(self, kind: str) -> None:
+        button, _status, progress = self._lc0_parts[kind]
+        if self._lc0_download is not None:
+            self._lc0_download.cancel()
+            button.setEnabled(False)
+            self._set_lc0_status(kind, "Cancelling…", TEXT_MUTED)
+            return
+        items = lc0.missing(self._lc0_items(kind))
+        if not items or not self._confirm_lc0(kind, items):
+            return
+        self._lc0_kind = kind
+        # No parent: the worker thread must never outlive its QObject.
+        self._lc0_download = Lc0Downloader(items)
+        self._lc0_download.progress.connect(self._lc0_progress)
+        self._lc0_download.finished.connect(self._lc0_finished)
+        self._lc0_download.failed.connect(self._lc0_failed)
+        progress.setValue(0)
+        progress.show()
+        button.setText("Cancel download")
+        self._set_lc0_status(kind, "Connecting…", TEXT_MUTED)
+        self._refresh_lc0_status()
+        self._lc0_choices(False)
+        self._lc0_download.start()
+
+    def _lc0_choices(self, enabled: bool) -> None:
+        # Another network now would not be the one being downloaded.
+        self.lc0_network.setEnabled(enabled)
+
+    def _confirm_lc0(self, kind: str, items: list[lc0.Item]) -> bool:
+        def line(name: str, size: int, page: str) -> str:
+            return f"{name}, {_megabytes(size)}, from<br>{_link(page)}"
+
+        lines = []
+        networks = [item for item in items if item is not lc0.PROGRAM]
+        if lc0.PROGRAM in items:
+            lines.append(line(f"Lc0 {lc0.VERSION}", lc0.PROGRAM.size, lc0.PROGRAM_PAGE))
+        if networks:
+            size = sum(item.size for item in networks)
+            if kind == "maia":
+                lines.append(line(f"Maia's networks ({len(networks)} files)", size, lc0.MAIA_PAGE))
+            else:
+                lines.append(line(f"Lc0's {networks[0].label}", size, lc0.NETWORKS_PAGE))
+        name = "Maia" if kind == "maia" else "Lc0"
+        names = [item.file for item in items]
+        if len(networks) > 2:
+            names = [n for n in names if n == lc0.PROGRAM.file] + [f"{networks[0].file} to {networks[-1].file}"]
+        files = "\n".join(names)
+        return self._ask_download(
+            f"Download {name}?",
+            f"DoBetter will download:<br><br>{'<br><br>'.join(lines)}",
+            f"Files:\n{files}\n\nThey are saved in DoBetter's settings folder. Do you want to download them?",
+        )
+
+    def _lc0_progress(self, value: int, text: str) -> None:
+        self._lc0_parts[self._lc0_kind][2].setValue(value)
+        self._set_lc0_status(self._lc0_kind, text, TEXT_MUTED)
+
+    def _lc0_finished(self) -> None:
+        button, _status, progress = self._lc0_parts[self._lc0_kind]
+        self._lc0_download = None
+        progress.hide()
+        button.setText("Download…")
+        self._lc0_choices(True)
+        self._engine_changed()
+
+    def _lc0_failed(self, message: str) -> None:
+        kind = self._lc0_kind
+        self._lc0_finished()
+        if message.lower().startswith("download cancelled"):
+            self._set_lc0_status(kind, "Download cancelled.", TEXT_MUTED)
+        else:
+            self._set_lc0_status(kind, f"Download failed: {message}", DANGER)
+
     def done(self, result: int) -> None:
         # Closing the dialog (Save, Cancel, Esc or the title bar) stops a download.
         if self._download is not None:
@@ -1269,6 +1652,15 @@ class SettingsDialog(QDialog):
             except (RuntimeError, TypeError):
                 pass
             self._download = None
+        if self._lc0_download is not None:
+            self._lc0_download.cancel()
+            try:
+                self._lc0_download.progress.disconnect(self._lc0_progress)
+                self._lc0_download.finished.disconnect(self._lc0_finished)
+                self._lc0_download.failed.disconnect(self._lc0_failed)
+            except (RuntimeError, TypeError):
+                pass
+            self._lc0_download = None
         self._probe_timer.stop()
         super().done(result)
 
@@ -1433,6 +1825,9 @@ class SettingsDialog(QDialog):
     def _reset_defaults(self) -> None:
         defaults = Config()
         self.engine_kind.setCurrentIndex(max(0, self.engine_kind.findData(defaults.engine.kind)))
+        self.priority.set_order(defaults.engine.priority)
+        self.lc0_network.setCurrentIndex(self.lc0_network.findData(defaults.engine.lc0_network))
+        self.maia_rating.setCurrentIndex(self.maia_rating.findData(defaults.engine.maia_rating))
         self.path_edit.setText("")
         self.depth_row.setValue(defaults.engine.depth)
         self.time_row.setValue(defaults.engine.movetime_ms)
@@ -1500,6 +1895,9 @@ class SettingsDialog(QDialog):
             self.cfg.hotkeys[action] = value
         e = self.cfg.engine
         e.kind = self.engine_kind.currentData()
+        e.priority = self.priority.order()
+        e.lc0_network = self.lc0_network.currentData()
+        e.maia_rating = self.maia_rating.currentData()
         e.stockfish_path = self.path_edit.text().strip().strip('"')
         e.depth = self.depth_row.value()
         e.movetime_ms = self.time_row.value()

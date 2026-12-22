@@ -5,13 +5,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { Controller } from "../lib/controller.js";
-import { defaultConfig } from "../lib/config.js";
+import { defaultConfig, sanitize } from "../lib/config.js";
 import { Engine } from "../lib/engine.js";
 import { AutoPieceIdentifier } from "../lib/pieceid.js";
 import { TemplateLibrary } from "../lib/vision.js";
 import { Board, Move, WHITE } from "../lib/chess.js";
 import { FEEDBACK, QuickEvaluator, REVIEW, finishedEval } from "../lib/quick.js";
-import { BLUNDER, evalKey } from "../lib/review.js";
+import { BLUNDER, ICONS, evalKey } from "../lib/review.js";
 
 const START = new Board().fen();
 
@@ -45,6 +45,10 @@ function tableWorker(table, log = []) {
 }
 
 const settle = (ms = 80) => new Promise((r) => setTimeout(r, ms));
+// Waits for a background answer, however slow the computer is right now.
+const until = async (ready, ms = 5000) => {
+  for (const end = Date.now() + ms; !ready() && Date.now() < end; ) await settle(10);
+};
 const epdAfter = (fen, ...ucis) => {
   const b = new Board(fen);
   for (const u of ucis) b.push(Move.fromUci(u));
@@ -66,6 +70,7 @@ function setup(table = {}) {
   const cfg = defaultConfig();
   cfg.ui.sounds_enabled = true;
   cfg.ui.sounds.mistake = "mistake-sound";
+  cfg.ui.sounds.opponent_mistake = "opponent-sound";
   const controller = new Controller({
     cfg,
     library: new TemplateLibrary(),
@@ -121,6 +126,7 @@ test("a blunder gets a badge, a note and the mistake sound", async () => {
     [epdAfter(START, "f2f3", "e7e5", "g2g4")]: { cp: -2000, best: "d8h4" },
   };
   const { controller, sounds } = setup(table);
+  controller.cfg.overlay.move_feedback = "mine";
   controller.loadFen(START);
   play(controller, "f2f3");
   await settle(200);
@@ -135,6 +141,8 @@ test("a blunder gets a badge, a note and the mistake sound", async () => {
   assert.equal(grade.san, "g4");
   assert.equal(controller._badge.square, Move.fromUci("g2g4").to);
   assert.equal(controller._badge.symbol, "??");
+  assert.equal(controller._badge.grade, BLUNDER);
+  assert.deepEqual(controller._badge.icon, ICONS[BLUNDER], "the overlay draws the blunder icon");
   assert.match(controller._feedbackNote.text, /^g4 · Blunder — e4 was best$/);
   assert.deepEqual(sounds, ["mistake-sound"]);
   const model = controller.overlayModel();
@@ -144,6 +152,36 @@ test("a blunder gets a badge, a note and the mistake sound", async () => {
   // The record is there for the review.
   assert.equal(controller.reviewRecord().length, 3);
   controller.dispose();
+});
+
+test("the opponent's moves are rated too, with their own note and sound", async () => {
+  const table = {
+    [new Board().epd()]: { cp: 30, best: "e2e4" },
+    [epdAfter(START, "e2e4")]: { cp: 30, best: "e7e5" },
+    [epdAfter(START, "e2e4", "f7f6")]: { cp: 600, best: "d2d4" },
+  };
+  const { controller, sounds } = setup(table);
+  assert.equal(controller.cfg.overlay.move_feedback, "both", "on by default");
+  controller.loadFen(START);
+  play(controller, "e2e4");
+  await settle(200);
+  assert.match(controller._feedbackNote.text, /^e4 · Best$/, "your own move has no prefix");
+  play(controller, "f7f6");
+  await settle(250);
+  const grade = controller.lastGrade();
+  assert.equal(grade.grade, BLUNDER);
+  assert.equal(controller._badge.square, Move.fromUci("f7f6").to);
+  assert.equal(controller._feedbackNote.text, "Opponent: f6 · Blunder — e5 was best");
+  assert.deepEqual(sounds, ["opponent-sound"]);
+  controller.dispose();
+});
+
+test("configs on the old \"My moves\" default are moved to rating both sides once", () => {
+  assert.equal(sanitize({ overlay: { move_feedback: "mine" } }).overlay.move_feedback, "both");
+  assert.equal(sanitize({ overlay: { move_feedback: "off" } }).overlay.move_feedback, "off");
+  const chosen = sanitize({ overlay: { move_feedback: "mine", feedback_version: 2 } });
+  assert.equal(chosen.overlay.move_feedback, "mine", "chosen again after the switch: kept");
+  assert.equal(sanitize({}).overlay.feedback_version, 2);
 });
 
 test("feedback off: no badge and nothing searched", async () => {
@@ -204,7 +242,7 @@ test("eval bar: from the search, then from the quick evaluator", async () => {
   const table = { [new Board().epd()]: { cp: 150, best: "e2e4" } };
   const { controller } = setup(table);
   controller.loadFen(START);
-  await settle(150);
+  await until(() => controller.overlayModel().evalBar?.text);
   const bar = controller.overlayModel().evalBar;
   assert.ok(bar && bar.white > 50, JSON.stringify(bar));
   assert.equal(bar.text, "1.5");
@@ -219,7 +257,7 @@ test("eval bar: from the search, then from the quick evaluator", async () => {
   controller.cfg.engine.ponder = false;
   controller.loadFen(afterE4);
   assert.equal(controller.overlayModel().evalBar.white, null, "empty until the quick search is back");
-  await settle(150);
+  await until(() => controller.overlayModel().evalBar.text);
   assert.equal(controller.overlayModel().evalBar.text, "3.2");
   assert.ok(controller.overlayModel().evalBar.white < 50);
   // Game over: the result, no search.
@@ -243,5 +281,40 @@ test("power saver: a hidden panel stops thinking ahead", async () => {
   assert.equal(controller._powerSaving(), "on battery");
   controller.cfg.engine.power_saver = false;
   assert.equal(controller._powerSaving(), "");
+  controller.dispose();
+});
+
+test("eval bar: a found mate stays shown while new searches catch up", async () => {
+  const { controller } = setup({});
+  const fen = "4k3/8/8/8/8/8/3PPP2/3QK3 w - - 0 1";
+  controller.loadFen(fen);
+  await settle(150);
+  const start = new Board(fen);
+  controller._storeEval(evalKey(start), {
+    cp: null,
+    mate: 11,
+    best: "d1a4",
+    depth: 21,
+    lines: [["d1a4", null, 11], ["d1g4", null, 12]],
+    pv: ["d1a4", "e8e7", "a4c6"],
+  });
+  // Deeper ordinary scores never replace a found mate; deeper mates do.
+  controller._storeEval(evalKey(start), { cp: 900, mate: null, best: "d1a4", depth: 30, lines: [["d1a4", 900, null]] });
+  assert.equal(controller.evalFor(start).mate, 11);
+  assert.equal(controller._barReading().text, "M11");
+
+  play(controller, "d1a4");
+  await settle(200);
+  // The quick check of the new position only says 0.00 (the fake engine),
+  // but the mate is still forced.
+  assert.equal(controller._barReading().text, "M10");
+  play(controller, "e8e7");
+  await settle(200);
+  assert.equal(controller._barReading().text, "M10");
+  assert.equal(controller._barReading().white, 100);
+  // Leaving the mating line drops it: the bar shows the new search again.
+  play(controller, "a4b5");
+  await settle(250);
+  assert.equal(controller._barReading().text, "0.0");
   controller.dispose();
 });

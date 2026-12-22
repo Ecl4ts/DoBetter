@@ -83,6 +83,23 @@ test("board from labels: castling from home squares, invalid positions rejected"
   assert.match(buildBoardFromClassification(readOf(noKing), true).error, /kings/);
 });
 
+test("board from labels: the side in check is the side to move", () => {
+  // A RoChess puzzle that opens with Black's f5-f4 check: whatever side was
+  // saved from the last game, White is to move.
+  const shown = new Board("5r2/3k1p1R/p3N3/1p2P3/5p1Q/P2PKb2/5P2/3q4 w - - 0 1");
+  for (const saved of [true, false]) {
+    const read = buildBoardFromClassification(readOf(shown), saved);
+    assert.equal(read.error, "");
+    assert.equal(read.turn, true);
+    assert.equal(read.board.turn, true);
+    assert.equal(read.board.fen(), shown.fen());
+  }
+  // Both kings in check is still not a position.
+  const read = buildBoardFromClassification(readOf(new Board("4k3/4R3/8/8/8/8/4r3/4K3 w - - 0 1")), false);
+  assert.equal(read.board, null);
+  assert.match(read.error, /not to move is in check/);
+});
+
 test("PV in SAN", () => {
   assert.equal(pvSan(new Board(), ["e2e4", "e7e5", "g1f3", "zz"]), "e4 e5 Nf3");
 });

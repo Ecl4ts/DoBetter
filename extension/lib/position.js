@@ -6,6 +6,7 @@ import {
   Move,
   PAWN,
   STARTING_BOARD_FEN,
+  STATUS_OPPOSITE_CHECK,
   STATUS_VALID,
   codeSymbol,
   codeType,
@@ -39,7 +40,19 @@ export function buildBoardFromClassification(classification, turn, castlingMode 
     tracker.apply(board);
   }
   if (!error) {
-    const status = board.status();
+    let status = board.status();
+    if (status & STATUS_OPPOSITE_CHECK) {
+      // The side in check has to be the side to move, so the given side (often
+      // left over from the last game, e.g. a puzzle that opens with the
+      // opponent's checking move) is wrong, not the read.
+      board.turn = !board.turn;
+      if (board.status() === STATUS_VALID) {
+        turn = board.turn;
+        status = STATUS_VALID;
+      } else {
+        board.turn = !board.turn;
+      }
+    }
     if (status !== STATUS_VALID) error = describeStatus(status);
   }
   return {

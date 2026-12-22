@@ -5,7 +5,25 @@
 import { WHITE } from "../lib/chess.js";
 import { formatEval } from "../lib/controller.js";
 import { REVIEW } from "../lib/quick.js";
-import { BEST, BOOK, COLOURS, GRADES, SYMBOLS, evalKey, finalWinPercent, gradeMove, summarise, whiteWin } from "../lib/review.js";
+import { badgeSvg, drawBadge } from "../lib/grade-icons.js";
+import {
+  BAD,
+  BEST,
+  BOOK,
+  BRILLIANT,
+  COLOURS,
+  GRADES,
+  GREAT,
+  LABELS,
+  evalKey,
+  finalWinPercent,
+  gradeMove,
+  summarise,
+  whiteWin,
+} from "../lib/review.js";
+
+// Grades marked on the graph.
+const GRAPH_MARKS = [BRILLIANT, GREAT, ...BAD];
 
 const $ = (id) => document.getElementById(id);
 
@@ -113,7 +131,8 @@ export class ReviewDialog {
     const grades = new Map();
     record.moves.forEach((move, ply) => {
       try {
-        const grade = gradeMove(boards[ply], move, ply, this._evalFor(boards[ply]), this._evalFor(boards[ply + 1]));
+        const prev = ply > 0 ? this._evalFor(boards[ply - 1]) : null;
+        const grade = gradeMove(boards[ply], move, ply, this._evalFor(boards[ply]), this._evalFor(boards[ply + 1]), prev);
         if (grade) grades.set(ply, grade);
       } catch (error) {
         console.error(`Could not grade move ${ply}`, error);
@@ -135,11 +154,11 @@ export class ReviewDialog {
       const counts = $(`review-${side}-counts`);
       counts.replaceChildren();
       for (const grade of GRADES) {
+        const count = summary[side].counts[grade] || 0;
         const item = document.createElement("span");
-        const symbol = document.createElement("b");
-        symbol.textContent = SYMBOLS[grade];
-        symbol.style.color = COLOURS[grade];
-        item.append(symbol, ` ${summary[side].counts[grade] || 0}`);
+        item.className = count ? "" : "zero";
+        item.title = `${LABELS[grade]}: ${count}`;
+        item.append(badgeSvg(grade, 15), String(count));
         counts.appendChild(item);
       }
     }
@@ -192,8 +211,13 @@ export class ReviewDialog {
       };
       cell(before.turn === WHITE ? `${before.fullmove}.` : `${before.fullmove}…`, "num");
       cell(sanOf(before, move), before.turn === user ? "mine" : "");
-      const g = cell(grade ? `${SYMBOLS[grade.grade]}  ${grade.label}` : "");
-      if (grade) g.style.color = COLOURS[grade.grade];
+      const g = cell("", "grade");
+      if (grade) {
+        const label = document.createElement("span");
+        label.append(badgeSvg(grade.grade, 14), grade.label);
+        g.appendChild(label);
+        g.style.color = COLOURS[grade.grade];
+      }
       cell(grade && grade.bad ? grade.bestSan : "");
       const done = finalWinPercent(after);
       const ev = this._evalFor(after);
@@ -249,14 +273,16 @@ export class ReviewDialog {
       const best = document.createElement("b");
       best.textContent = grade.bestSan;
       detail.append(" · ", best, " was best");
-    } else if (grade.grade !== BEST && grade.grade !== BOOK && grade.bestSan) {
+    } else if (![BRILLIANT, GREAT, BEST, BOOK].includes(grade.grade) && grade.bestSan) {
       detail.append(` · best was ${grade.bestSan}`);
     }
     if (grade.grade !== BOOK) {
-      const loss = document.createElement("span");
-      loss.className = "muted";
-      loss.textContent = `${grade.loss.toFixed(1)}% win chance given away`;
-      detail.append(" · ", loss);
+      const note = document.createElement("span");
+      note.className = "muted";
+      if (grade.grade === BRILLIANT) note.textContent = "a sound sacrifice";
+      else if (grade.grade === GREAT) note.textContent = "the only good move here";
+      else note.textContent = `${grade.loss.toFixed(1)}% win chance given away`;
+      detail.append(" · ", note);
     }
   }
 
@@ -324,18 +350,12 @@ export class ReviewDialog {
       ctx.lineTo(x(this.selected + 1), top + ph);
       ctx.stroke();
     }
-    // Dots stay whole at the graph's edges (a won or lost game ends there).
-    const dot = 4.5;
+    // Badges stay whole at the graph's edges (a won or lost game ends there).
+    const dot = 7;
     const inside = (v, low, high) => Math.min(high - dot - 1, Math.max(low + dot + 1, v));
     for (const [ply, grade] of this.grades) {
-      if (!grade.bad || ply + 1 >= values.length) continue;
-      ctx.beginPath();
-      ctx.arc(inside(x(ply + 1), left, left + pw), inside(y(values[ply + 1]), top, top + ph), dot, 0, Math.PI * 2);
-      ctx.fillStyle = COLOURS[grade.grade];
-      ctx.fill();
-      ctx.strokeStyle = "rgb(30,29,27)";
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+      if (!GRAPH_MARKS.includes(grade.grade) || ply + 1 >= values.length) continue;
+      drawBadge(ctx, inside(x(ply + 1), left, left + pw), inside(y(values[ply + 1]), top, top + ph), dot, grade.grade, "rgb(30,29,27)");
     }
     ctx.restore();
     ctx.strokeStyle = "rgb(74,71,66)";

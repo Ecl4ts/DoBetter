@@ -144,7 +144,7 @@ export class QuickEvaluator {
     try {
       await this._engine.analyze(
         board,
-        { depth: limits.depth, movetimeMs: limits.movetimeMs, multipv: 1 },
+        { depth: limits.depth, movetimeMs: limits.movetimeMs, multipv: 2 }, // two lines: Great needs the second best
         {
           onDone: (payload) => {
             result = payload;

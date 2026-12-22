@@ -118,6 +118,7 @@ SOUND_EVENTS: dict[str, tuple[str, str]] = {
     "game_over": ("Game over", "alert-01"),
     "hotkey": ("Hotkey pressed", "none"),
     "mistake": ("You made a mistake or blunder", "none"),
+    "opponent_mistake": ("Opponent made a mistake or blunder", "none"),
 }
 
 
@@ -140,9 +141,35 @@ class BoardConfig:
     side_to_move: str = "white"
 
 
+# The engines that can suggest moves, in the order they are tried by default.
+# (Maia is not one of them: it predicts what a person would play, see maia.py.)
+ENGINE_ORDER = ("stockfish", "lc0", "builtin")
+ENGINE_KINDS = ("auto", "stockfish", "lc0", "maia", "builtin")
+LC0_NETWORKS = ("small", "medium", "large")
+MAIA_RATINGS = tuple(range(1100, 2000, 100))
+
+
+def engine_order(engine: "EngineConfig") -> list[str]:
+    """The engines to try for a move, best first.
+
+    "Auto" and "Maia" use the priority list. A chosen engine goes first and
+    the list says what to use if it can't run. The built-in engine always
+    works, so nothing comes after it.
+    """
+    order = list(engine.priority)
+    if engine.kind in ENGINE_ORDER:
+        order = [engine.kind] + [k for k in order if k != engine.kind]
+    return order[: order.index("builtin") + 1]
+
+
 @dataclass
 class EngineConfig:
-    kind: str = "auto"  # auto | stockfish | builtin
+    kind: str = "auto"  # one of ENGINE_KINDS
+    # Every engine in ENGINE_ORDER once, first choice first (set by dragging
+    # in Settings).
+    priority: list[str] = field(default_factory=lambda: list(ENGINE_ORDER))
+    lc0_network: str = "medium"  # one of LC0_NETWORKS
+    maia_rating: int = 1500  # one of MAIA_RATINGS
     depth: int = 18
     movetime_ms: int = 2000
     threads: int = 2
@@ -223,8 +250,10 @@ class OverlayConfig:
     # tactic = only say whether there is a tactic (no move shown).
     hint_mode: str = "off"
     # Grade badge (best, good, mistake...) on the last move:
-    # off | mine (your moves) | both.
-    move_feedback: str = "mine"
+    # off | mine (your moves) | both (yours and the opponent's).
+    move_feedback: str = "both"
+    # 2 = configs still on the old "mine" default were moved to "both" once.
+    feedback_version: int = 2
     # Name of the opening in the move panel.
     show_opening: bool = True
 
@@ -337,6 +366,16 @@ def _migrate(cfg: Config, data: dict[str, Any]) -> None:
             cfg.hotkeys["scan_now"] = DEFAULT_HOTKEYS["scan_now"]
     cfg.hotkeys_version = 2
 
+    overlay = data.get("overlay")
+    feedback_version = overlay.get("feedback_version", 1) if isinstance(overlay, dict) else 1
+    if not isinstance(feedback_version, int) or feedback_version < 2:
+        # 26.3.0 graded only your own moves by default. Rating the
+        # opponent's moves too is the default now; "My moves" chosen again
+        # afterwards is kept.
+        if cfg.overlay.move_feedback == "mine":
+            cfg.overlay.move_feedback = "both"
+    cfg.overlay.feedback_version = 2
+
     ui = data.get("ui")
     if isinstance(ui, dict) and "sounds" not in ui and isinstance(ui.get("sound"), str):
         # Up to 1.1 one sound played for every detected move.
@@ -386,8 +425,13 @@ def _sanitize(cfg: Config) -> None:
     e.syzygy_path = e.syzygy_path.strip()[:1024]
     e.builtin_depth = _int(e.builtin_depth, d_engine.builtin_depth, 1, 8)
     e.builtin_movetime_ms = _int(e.builtin_movetime_ms, d_engine.builtin_movetime_ms, 100, 60000)
-    if e.kind not in ("auto", "stockfish", "builtin"):
+    if e.kind not in ENGINE_KINDS:
         e.kind = "auto"
+    listed = [k for k in e.priority if k in ENGINE_ORDER] if isinstance(e.priority, list) else []
+    e.priority = list(dict.fromkeys([*listed, *ENGINE_ORDER]))
+    if e.lc0_network not in LC0_NETWORKS:
+        e.lc0_network = d_engine.lc0_network
+    e.maia_rating = round(_int(e.maia_rating, d_engine.maia_rating, MAIA_RATINGS[0], MAIA_RATINGS[-1]) / 100) * 100
     if not isinstance(e.stockfish_path, str):
         e.stockfish_path = ""
 

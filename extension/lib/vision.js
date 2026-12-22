@@ -11,6 +11,7 @@ import {
   morphOpen,
   pyRound,
   resizeArea,
+  rotate180,
   sobelMagnitude,
 } from "./imgproc.js";
 
@@ -130,7 +131,7 @@ function clip01(arr, scale = 1) {
   return out;
 }
 
-export function extractCell(cell, index) {
+export function extractCell(cell, index, upsideDown = false) {
   const h = cell.height;
   const w = cell.width;
   const margin = Math.max(3, Math.trunc(Math.min(h, w) * 0.09));
@@ -200,7 +201,8 @@ export function extractCell(cell, index) {
     if (!(coreCount && coreEdge / coreCount > 0.075)) occupied = false;
   }
 
-  const thumb = resizeArea(cell, 96, 96);
+  // The square as it looks on screen, pieces standing upright.
+  const thumb = resizeArea(upsideDown ? rotate180(cell) : cell, 96, 96);
   if (!occupied) {
     return new CellFeature({
       index,
@@ -258,12 +260,19 @@ function sameRegion(a, b, x0, y0, w, h) {
  * Describe all 64 squares of a canonical (white at the bottom) board image.
  * With ``previous`` from the same area, unchanged squares reuse their feature.
  */
-export function extractBoard(board, previous = null) {
+/**
+ * Describe all 64 squares. ``upsideDown`` says the board image was turned round
+ * to put White at the bottom (the page shows Black at the bottom), which stands
+ * its pieces on their heads; the thumbnails, which the piece model reads and
+ * Board setup shows, are turned back upright. The template features are not.
+ */
+export function extractBoard(board, previous = null, upsideDown = false) {
   const size = board.height;
   const cell = size / 8;
+  upsideDown = !!upsideDown;
   const reuse =
     previous && previous.image && previous.image.width === board.width && previous.image.height === board.height &&
-    previous.features.length === 64;
+    previous.features.length === 64 && !!previous.upsideDown === upsideDown;
   const features = [];
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
@@ -275,11 +284,11 @@ export function extractBoard(board, previous = null) {
       if (reuse && sameRegion(board, previous.image, x0, y0, x1 - x0, y1 - y0)) {
         features.push(previous.features[index]);
       } else {
-        features.push(extractCell(crop(board, x0, y0, x1 - x0, y1 - y0), index));
+        features.push(extractCell(crop(board, x0, y0, x1 - x0, y1 - y0), index, upsideDown));
       }
     }
   }
-  return { features, image: board };
+  return { features, image: board, upsideDown };
 }
 
 /** Canonical image index (white at the bottom) -> square index (a1 = 0). */
@@ -694,6 +703,55 @@ export function orientationScore(labels) {
   });
   if (weightSum <= 0) return [0, 0];
   return [total / weightSum, pieces];
+}
+
+/** Pawn-structure evidence that a read is upside down (> 0) or not (< 0).
+ * Pawns only move forward, so where a white and a black pawn share a file
+ * the white one is nearly always below the black one (two points when they
+ * block each other, one otherwise), and a pawn still on its first square
+ * stands on the second row from its own side (half a point). This holds in
+ * endgames, where the other pieces have wandered and their height says
+ * little. ``labels`` is in canonical image order, as for orientationScore. */
+export function pawnOrientationScore(labels) {
+  let score = 0;
+  const files = new Map();
+  labels.forEach((label, index) => {
+    if (label !== "P" && label !== "p") return;
+    const row = index >> 3;
+    const col = index & 7;
+    if (row === 0 || row === 7) return; // no pawn can stand there: a misread
+    if (!files.has(col)) files.set(col, [[], []]);
+    const [whites, blacks] = files.get(col);
+    if (label === "P") {
+      whites.push(row);
+      score += row === 6 ? -0.5 : row === 1 ? 0.5 : 0;
+    } else {
+      blacks.push(row);
+      score += row === 1 ? -0.5 : row === 6 ? 0.5 : 0;
+    }
+  });
+  for (const [whites, blacks] of files.values()) {
+    for (const w of whites) {
+      for (const b of blacks) {
+        const weight = Math.abs(w - b) === 1 ? 2 : 1;
+        score += w < b ? weight : -weight;
+      }
+    }
+  }
+  return score;
+}
+
+/** Whether a read seems to show the board from the other side, judged from
+ * the pieces alone (when the coordinates can't be read). The pawns decide
+ * when they say something clear; the height of the pieces only tips it with
+ * enough material on the board and no pawn evidence against it. */
+export function piecesLookUpsideDown(labels) {
+  const [height, pieces] = orientationScore(labels);
+  const pawns = pawnOrientationScore(labels);
+  if (pawns >= 2) return height > -0.5;
+  if (pawns < 0) return false;
+  if (pawns >= 1) return pieces >= 4 && height >= 0.5;
+  return pieces >= 6 && height >= 1;
 }
 
 /** True for a starting position shown with the dark pieces at the bottom. */
