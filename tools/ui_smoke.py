@@ -8,10 +8,10 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from chess_helper.app import Controller
-from chess_helper.config import Config
-from chess_helper.main_window import MainWindow
-from chess_helper.theme import apply_theme
+from dobetter.app import Controller
+from dobetter.config import Config
+from dobetter.main_window import MainWindow
+from dobetter.theme import apply_theme
 
 
 def main() -> int:

@@ -1,4 +1,4 @@
-"""Train the compact piece classifier used by ``chess_helper.piece_id``.
+"""Train the compact piece classifier used by ``dobetter.piece_id``.
 
 Development only. Run:
 
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chess_helper.piece_id import INPUT_SIZE, cell_channels  # noqa: E402
+from dobetter.piece_id import INPUT_SIZE, cell_channels  # noqa: E402
 from tools.piece_data import CACHE  # noqa: E402
 
 PIECES = ["wP", "wN", "wB", "wR", "wQ", "wK", "bP", "bN", "bB", "bR", "bQ", "bK"]
@@ -441,7 +441,7 @@ def main() -> int:
 
     # Verify that the NumPy implementation matches PyTorch on a validation
     # batch, then report its accuracy. This catches export mistakes.
-    from chess_helper.piece_id import PieceModel
+    from dobetter.piece_id import PieceModel
 
     model = PieceModel(out_path)
     logits = model.forward(x_val[:512].astype(np.float32) / 255.0, s_val[:512].astype(np.float32))

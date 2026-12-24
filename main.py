@@ -1,4 +1,4 @@
-from chess_helper.app import run_app
+from dobetter.app import run_app
 
 if __name__ == "__main__":
     raise SystemExit(run_app())

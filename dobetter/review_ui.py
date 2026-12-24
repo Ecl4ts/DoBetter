@@ -35,7 +35,7 @@ from . import grade_icons, review
 from .quick_eval import REVIEW
 from .review import GameRecord, eval_key, final_win_percent, grade_move, white_win
 from .theme import make_button
-from .widgets import Card, format_eval, micro
+from .widgets import Card, format_eval, micro, own_side
 
 log = logging.getLogger(__name__)
 
@@ -461,7 +461,7 @@ class ReviewDialog(QDialog):
             if done is not None:
                 value = "1-0" if done >= 100 else "0-1" if done <= 0 else "½-½"
             elif ev is not None:
-                value = format_eval(ev.get("cp"), ev.get("mate"))
+                value = format_eval(*own_side(ev.get("cp"), ev.get("mate"), self._user == chess.WHITE))
             else:
                 value = "…"
             cells = [

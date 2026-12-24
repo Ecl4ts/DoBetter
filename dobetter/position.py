@@ -161,6 +161,21 @@ def screen_conflicts(board: chess.Board, classification: Classification) -> list
     return out
 
 
+def starts_over(board: chess.Board, classification: Classification) -> bool:
+    """Whether a screen that no legal move leads to shows another game than
+    ``board``: a king or rook, or any two pieces, are back where a game
+    starts. (Or moves were taken back; the lost castling rights are then
+    usually back as well.)"""
+    start = chess.Board()
+    back = []
+    for cell in classification.cells:
+        square = square_for_index(cell.index)
+        piece = start.piece_at(square)
+        if piece is not None and cell.label == piece.symbol() and board.piece_at(square) != piece:
+            back.append(piece.piece_type)
+    return len(back) > 1 or chess.KING in back or chess.ROOK in back
+
+
 def _cell_score(expected: Optional[str], cell) -> float:
     if not cell.feature.occupied():
         return 1.0 if expected is None else 0.0

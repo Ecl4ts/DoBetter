@@ -1,5 +1,5 @@
 // Game record, move grading, accuracy and PGN export.
-// Port of chess_helper/review.py.
+// Port of dobetter/review.py.
 //
 // Evaluations are stored per position (keyed by evalKey) as small objects,
 // always from White's point of view like the engine payloads:
@@ -70,7 +70,7 @@ export const COLOURS = {
 };
 
 // The badge icons, drawn in white on a disc of the grade's colour. Shapes in
-// a 24 x 24 box, the same data as ICONS in chess_helper/review.py:
+// a 24 x 24 box, the same data as ICONS in dobetter/review.py:
 //   ["fill", path] / ["stroke", path, width] / ["rect", x, y, w, h, radius]
 // The "!" and "?" marks are shapes too, so they don't depend on fonts.
 export const ICONS = {

@@ -1,4 +1,4 @@
-// Opening names for board positions (port of chess_helper/opening_names.py).
+// Opening names for board positions (port of dobetter/opening_names.py).
 //
 // The names come from the lichess-org/chess-openings list (public domain,
 // CC0), shipped as data/openings.tsv: one line per position keyed by its EPD

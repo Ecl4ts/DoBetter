@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chess_helper.piece_id import cell_channels
+from dobetter.piece_id import cell_channels
 from tools.piece_data import CACHE
 from tools.train_piece_model import PIECES, _load_set, make_sample
 

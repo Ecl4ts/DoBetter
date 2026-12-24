@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-os.environ["APPDATA"] = tempfile.mkdtemp(prefix="chess-helper-auto-")
+os.environ["APPDATA"] = tempfile.mkdtemp(prefix="dobetter-auto-")
 
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QImage
@@ -21,10 +21,10 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 import chess
 
-from chess_helper.app import Controller
-from chess_helper.config import Config
-from chess_helper.theme import apply_theme
-from chess_helper.winutil import set_dpi_awareness
+from dobetter.app import Controller
+from dobetter.config import Config
+from dobetter.theme import apply_theme
+from dobetter.winutil import set_dpi_awareness
 from tools.piece_data import CACHE
 from tools.test_auto_piece import render_board
 from tools.train_piece_model import _load_set

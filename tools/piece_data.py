@@ -3,9 +3,9 @@
 This is a development-only helper; none of the source artwork is shipped in the
 application. The trained model is stored in ``assets/piece_model.npz``.
 
-The lichess sets used for the shipped model are limited to permissively licensed
-work (Apache-2.0, MIT, CC0, CC BY 4.0); see ``assets/piece_model_licenses.md``.
-Additional sets are used only to measure how well the model generalises.
+The shipped model is trained on every set listed below, the chess.com themes
+included, except the ones ``train_piece_model.py`` holds out to measure how well
+the model generalises. Only ``FREE_SETS`` is noted as permissively licensed.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import requests
 
 CACHE = Path(tempfile.gettempdir()) / "chess_piece_data"
 
-# Sets that may be used to build the shipped model.
+# Permissively licensed sets.
 FREE_SETS = [
     "chessnut",  # Apache-2.0
     "rhosgfx",  # CC0-1.0
@@ -30,27 +30,6 @@ FREE_SETS = [
     "firi",  # CC BY 4.0
     "papercut",  # CC BY 4.0
     "totoy",  # CC BY 4.0
-]
-
-# Used only for held-out evaluation, never embedded in the model.
-EVAL_SETS = [
-    "cburnett",
-    "merida",
-    "staunty",
-    "maestro",
-    "fresca",
-    "alpha",
-    "california",
-    "chess7",
-    "leipzig",
-    "tatiana",
-    "dubrovny",
-    "anarcandy",
-    "horsey",
-    "mono",
-    "pixel",
-    "letter",
-    "chessnut",
 ]
 
 # Training diversity. These are not distributed as artwork; only the learned
@@ -105,7 +84,7 @@ def _get(url: str, destination: Path) -> bool:
         response = requests.get(
             url,
             timeout=30,
-            headers={"User-Agent": "ChessHelper/1.0 piece trainer"},
+            headers={"User-Agent": "DoBetter/1.0 piece trainer"},
         )
         if response.status_code == 200 and len(response.content) > 100:
             destination.write_bytes(response.content)

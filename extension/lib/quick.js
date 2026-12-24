@@ -1,6 +1,6 @@
 // Short background searches for move feedback, the eval bar and the game
 // review. They run on a second, small Stockfish so the main analysis is never
-// interrupted. Port of chess_helper/quick_eval.py.
+// interrupted. Port of dobetter/quick_eval.py.
 
 import { evalFromPayload, evalKey, finalWinPercent } from "./review.js";
 

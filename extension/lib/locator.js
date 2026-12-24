@@ -1,4 +1,4 @@
-// Board scoring, grid snapping and warping. Port of chess_helper/board_locator.py.
+// Board scoring, grid snapping and warping. Port of dobetter/board_locator.py.
 
 import { crop, grayU8, makeImage, resizeArea, resizeCubic, rotate180, sobel } from "./imgproc.js";
 

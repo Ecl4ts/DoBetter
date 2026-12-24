@@ -14,6 +14,15 @@ from .theme import ACCENT, BORDER, CONTROL, FIELD_BG, PANEL_BG, TEXT, TEXT_MUTED
 from .vision import Classification
 
 
+def own_side(
+    score_cp: Optional[int], mate: Optional[int], white: bool
+) -> tuple[Optional[int], Optional[int]]:
+    """An engine score (always White's) as the player of one colour sees it."""
+    if white:
+        return score_cp, mate
+    return None if score_cp is None else -score_cp, None if mate is None else -mate
+
+
 def format_eval(score_cp: Optional[int], mate: Optional[int]) -> str:
     if mate is not None:
         return f"M{abs(mate)}" if mate > 0 else f"-M{abs(mate)}"

@@ -2,8 +2,8 @@
 
 # DoBetter
 
-A chess assistant for Windows (with macOS and Linux builds, and a browser
-extension for Chrome, Brave, Edge and other Chromium browsers) that
+A chess assistant for Windows (with experimental macOS and Linux builds, and a
+browser extension for Chrome, Brave, Edge and other Chromium browsers) that
 watches a chess board on your screen, keeps track of the position, and draws
 the engine's recommended move in green on a click-through overlay. It never
 moves pieces or clicks for you.
@@ -28,15 +28,18 @@ moves pieces or clicks for you.
   self-contained built-in engine is always available as a fallback. Drag the
   engines into the order you want; the next one takes over if one fails.
 - **Maia** – shows the move an opponent of a chosen rating (1100 to 1900) will
-  likely play, and what such a player would have played in a game review.
+  likely play, and what such a player would have played in a game review. Choose
+  Maia as the engine and tick Settings → Overlay → **Show Maia's guess at the
+  opponent's move**.
 - **Game review** – accuracy for both sides, a win-chance graph and every move
   graded from Brilliant to Blunder with the better move. Copy or save the game as PGN
   with its evaluations (`Ctrl+Alt+G`).
 - **Move feedback and hint mode** – an icon on the board grades each move, from
   Brilliant to Blunder, with a sound on a mistake. For practice, hint mode shows only the piece to move or
-  only says whether there's a tactic (`Ctrl+Alt+I`).
+  only says whether there's a tactic (`Ctrl+Alt+I`). You choose whether the score stays visible.
 - **Opening names and evaluation bar** – the panel names the opening (Lichess
-  openings list) and a bar beside the board shows the winning chances.
+  openings list) and a bar beside the board shows White's winning chances.
+  Scores are from your side: + is good for the colour you play.
 - **Endgame tablebases** – point Settings → Engine at a folder of Syzygy files
   and Stockfish plays those endgames perfectly.
 - **Follows the window, saves power** – the overlay follows the browser window
@@ -198,7 +201,8 @@ combination, so configs still on it are moved to `Ctrl+Alt+R` automatically.
   focus from the chess window.
 - **Only show advice on my turn** (default) pauses analysis and hides the arrow
   while the opponent is thinking. Turn it off, or enable **Show the opponent's
-  best reply**, to analyze both sides.
+  best reply**, to analyze both sides. **Show Maia's guess at the opponent's
+  move** works on its own, whatever these two say.
 - The arrow colour, width, opacity, HUD, coordinates, and the turn filter are in
   **Settings → Overlay**.
 - On Windows versions older than 10 version 2004, the capture-exclusion API may
@@ -209,7 +213,9 @@ combination, so configs still on it are moved to `Ctrl+Alt+R` automatically.
 
 - A scan is accepted only when it matches the current position or a legal move
   (one or two plies). If the screen jumps too far, the position is rebuilt from
-  the board and marked **Resynced**; check the castling chips afterwards.
+  the board and marked **Resynced**; check the castling chips afterwards. If a
+  king, a rook or two other pieces are back where a game starts, it is read as a
+  new game, with fresh castling rights and you to move.
 - Castling rights are derived from the home king/rook squares on a fresh read,
   then constrained by an irreversible lost-rights set from that point on.
 - **Turn** in the sidebar flips the side to move if the site/app does not make it
@@ -228,11 +234,12 @@ combination, so configs still on it are moved to `Ctrl+Alt+R` automatically.
 | File | Purpose |
 | --- | --- |
 | `%APPDATA%\DoBetter\config.json` | settings, board rectangle, hotkeys |
+| `%APPDATA%\DoBetter\config.broken.json` | the last settings file that couldn't be read, kept so nothing is lost |
 | `%APPDATA%\DoBetter\templates.npz` | learned piece templates |
 | `%APPDATA%\DoBetter\stockfish\` | downloaded Stockfish builds |
 | `%APPDATA%\DoBetter\lc0\` | downloaded Lc0 and the Lc0 and Maia networks |
 | `%APPDATA%\DoBetter\debug\` | board snapshots and label overlays |
-| `%APPDATA%\DoBetter\chess_helper.log` | runtime log |
+| `%APPDATA%\DoBetter\dobetter.log` | runtime log |
 
 On macOS and Linux the folder is `~/.dobetter`. Versions before 26.2.2 (called
 Chess Helper) used `%APPDATA%\ChessHelper` (`~/.chesshelper`). On its first
@@ -285,7 +292,7 @@ Settings if you want analysis for both sides.
 ## Project layout
 
 ```
-chess_helper/
+dobetter/
   app.py           controller: capture, matching, engine, overlay, tray
   board_locator.py board detection and canonical warping
   calibration.py   region selector, board setup, piece labeling
@@ -320,7 +327,7 @@ extension/         browser extension (Chrome, Brave, Edge, other Chromium)
   fetch-stockfish.mjs  downloads the full engine (not kept in git)
   tests/           Node tests and Python-generated parity fixtures
 packaging/linux    .desktop entry and install.sh for Debian/Ubuntu
-ChessHelper.spec   PyInstaller recipe
+DoBetter.spec      PyInstaller recipe
 build.ps1          portable build script
 ```
 

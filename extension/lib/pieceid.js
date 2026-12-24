@@ -1,5 +1,5 @@
 // Automatic piece identification with the bundled convolutional classifier.
-// Port of chess_helper/piece_id.py; the weights come from
+// Port of dobetter/piece_id.py; the weights come from
 // assets/piece_model.npz via tools/export_piece_model_js.py.
 
 import { median, morphClose, morphOpen, resizeArea, sobel } from "./imgproc.js";

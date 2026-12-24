@@ -1,6 +1,6 @@
 // The extension's controller: read the board from the tab, keep the game in
 // sync with legal moves, run Stockfish and describe the overlay.
-// Port of the Controller class in chess_helper/app.py.
+// Port of the Controller class in dobetter/app.py.
 
 import { BLACK, Board, KING, Move, ROOK, STARTING_BOARD_FEN, WHITE, codeColor, codeType, describeStatus, squareFile } from "./chess.js";
 import { CastlingTracker, HOME_KING, RIGHT_SQUARES } from "./castling.js";
@@ -8,7 +8,7 @@ import { CONFIDENT_BOARD, classificationFromAuto } from "./pieceid.js";
 import { readCoordinates } from "./coordinates.js";
 import { changePercent } from "./imgproc.js";
 import { canonicalBoard, gridScore, refineBoardRect, warpBoard } from "./locator.js";
-import { buildBoardFromClassification, matchObservedPosition, screenConflicts } from "./position.js";
+import { buildBoardFromClassification, matchObservedPosition, screenConflicts, startsOver } from "./position.js";
 import {
   PIECE_LABELS,
   TemplateLibrary,
@@ -55,7 +55,7 @@ export const HINT_MODE_FOOTERS = {
   tactic: "Hint mode: only says whether there's a tactic.",
 };
 
-export function formatEval(scoreCp, mate) {
+function formatEval(scoreCp, mate) {
   if (mate !== null && mate !== undefined) return mate > 0 ? `M${Math.abs(mate)}` : `-M${Math.abs(mate)}`;
   if (scoreCp === null || scoreCp === undefined) return "—";
   const v = scoreCp / 100;
@@ -509,10 +509,11 @@ export class Controller extends EventTarget {
       return;
     }
 
-    if (!this.board.legalMoves().length && this._nextGame(extracted)) return;
+    if (this._gameIsOver(extracted) && this._nextGame(extracted)) return;
 
     const previous = this.board;
     const match = matchObservedPosition(previous, this.classification, "home", this.tracker);
+    if ((match.conflicts.length || match.resynced) && startsOver(previous, this.classification) && this._nextGame(extracted)) return;
     let acceptConflicts = false;
     if (match.conflicts.length && !match.resynced) {
       // One frame can be a piece mid-animation: look again before trusting it.
@@ -615,9 +616,24 @@ export class Controller extends EventTarget {
   }
 
   /**
-   * After a mate or stalemate the tracked game can't go on, so a screen that
-   * plainly shows other pieces holds a new game: the next puzzle, or a
-   * rematch. (Compared with the final position only, a screen where most
+   * Whether the tracked game can't go on: it ended on the board, or (after a
+   * resignation, say) the screen shows the starting position or more new
+   * pieces than a site's promotion picker lays over the board: three, and
+   * perhaps its close button.
+   */
+  _gameIsOver(extracted) {
+    const onScreen = extracted.features.filter((feature) => feature.occupied()).length;
+    return (
+      !this.board.legalMoves().length ||
+      onScreen > this.board.pieceMap().size + 4 ||
+      startPositionLabels(extracted.features) !== null
+    );
+  }
+
+  /**
+   * Once the tracked game can't go on (see _gameIsOver and startsOver), a
+   * screen that plainly shows other pieces holds a new game: the next puzzle,
+   * or a rematch. (Compared with the final position only, a screen where most
    * squares still matched, most being empty, kept the finished game and
    * "Checkmate" up.) The new game is read with the player to move: a puzzle
    * starts on the solver's move (if the opponent's opening move is still to
@@ -883,6 +899,8 @@ export class Controller extends EventTarget {
       return;
     }
     const turn = turnName === "black" ? BLACK : WHITE;
+    // Another game: the last one's castling limits are over.
+    if (this.board && startsOver(this.board, this.classification)) this.tracker.reset();
     const read = buildBoardFromClassification(this.classification, turn, "home", this.tracker);
     if (!read.board) {
       this._setStatus("Position invalid", "warn", read.error || "The labelled pieces do not form a legal position.");
@@ -1364,7 +1382,8 @@ export class Controller extends EventTarget {
     this.bestInfo = result;
     const move = this.bestMove();
     if (move) {
-      let detail = `${this.board.san(move)} · ${formatEval(result.score_cp, result.mate)}`;
+      let detail = this._hinting() ? this.hintText() : this.board.san(move);
+      if (!this.scoreHidden()) detail += ` · ${this.scoreText(result)}`;
       if (result.depth) detail += ` · depth ${result.depth}`;
       if (result.avoided_repetition) detail += " · avoids a repetition draw";
       this._setStatus("Ready", "ok", detail);
@@ -1668,7 +1687,7 @@ export class Controller extends EventTarget {
       const reading = this._barReading();
       if (reading) this._barValue = reading;
     }
-    if (showBar && this._barValue) model.evalBar = { ...this._barValue };
+    if (showBar && this._barValue && !this.scoreHidden()) model.evalBar = { ...this._barValue };
     else model.evalBar = showBar ? { white: null, text: "" } : null;
     model.badge = this.cfg.overlay.move_feedback !== "off" && this._badge ? { ...this._badge } : null;
     model.note = this._overlayNote();
@@ -1676,6 +1695,24 @@ export class Controller extends EventTarget {
 
   _hinting() {
     return (this.cfg.overlay.hint_mode === "piece" || this.cfg.overlay.hint_mode === "tactic") && this._isMyTurn();
+  }
+
+  scoreHidden() {
+    return this._hinting() && !this.cfg.overlay.hint_score;
+  }
+
+  /** The score of an engine line (always White's) as the user sees it: + is good for them. */
+  scoreText({ score_cp: cp, mate }) {
+    const side = this._userColour() === WHITE ? 1 : -1;
+    return formatEval(cp === null || cp === undefined ? cp : cp * side, mate === null || mate === undefined ? mate : mate * side);
+  }
+
+  /** What hint mode says about the finished search instead of its move. */
+  hintText() {
+    const move = this.bestMove();
+    if (!move) return "";
+    if (this.cfg.overlay.hint_mode === "piece") return `Move your ${PIECE_NAMES[codeType(this.board.pieceAt(move.from))]}`;
+    return this._tacticHint(this.bestInfo);
   }
 
   /** A nudge that says whether the position has a tactic, not the move. */
@@ -1867,16 +1904,20 @@ export class Controller extends EventTarget {
       message("NO MOVE", "No legal move found");
       return model;
     }
-    if (mine && this._hinting()) {
-      const meta = `${this._engineMeta(info)}   ${rightsText}`;
-      let headline;
-      if (o.hint_mode === "piece") {
-        headline = `Move your ${PIECE_NAMES[codeType(board.pieceAt(move.from) || 0)] || "piece"}`;
-        model.hint = { square: move.from };
-      } else {
-        headline = this._tacticHint(info);
+    let score = info;
+    if (info.mate === null || info.mate === undefined) {
+      const known = this._mateKnown(board);
+      if (known) {
+        const losing = known.mate * (board.turn === WHITE ? 1 : -1) < 0;
+        if (losing || known.best === move.uci()) score = { mate: known.mate };
       }
-      model.hud = { label: "HINT", headline, eval: "", meta, muted: false, hint: true, alternatives: [] };
+    }
+    const value = this.scoreText(score);
+    const meta = `${this._engineMeta(info)}   ${rightsText}`;
+    if (this._hinting()) {
+      if (o.hint_mode === "piece") model.hint = { square: move.from };
+      const shown = this.scoreHidden() ? "" : value;
+      model.hud = { label: "HINT", headline: this.hintText(), eval: shown, meta, muted: false, hint: true, alternatives: [] };
       model.key = `${board.epd()}|hint-${o.hint_mode}`;
       return model;
     }
@@ -1897,7 +1938,7 @@ export class Controller extends EventTarget {
         from: alt.from,
         to: alt.to,
         san: board.san(alt),
-        eval: formatEval(line.score_cp, line.mate),
+        eval: this.scoreText(line),
         color: colours[alternatives.length],
         n: alternatives.length + 2,
       });
@@ -1905,19 +1946,11 @@ export class Controller extends EventTarget {
     model.best = { from: move.from, to: move.to };
     model.alternatives = alternatives;
     if (o.keep_candidates && o.candidates > seen.size) model.candidates = this._candidateMoves(info, seen, o.candidates - seen.size);
-    let value = formatEval(info.score_cp, info.mate);
-    if (info.mate === null || info.mate === undefined) {
-      const known = this._mateKnown(board);
-      if (known) {
-        const losing = known.mate * (board.turn === WHITE ? 1 : -1) < 0;
-        if (losing || known.best === move.uci()) value = formatEval(null, known.mate);
-      }
-    }
     model.hud = {
       label: mine ? "BEST MOVE" : "OPPONENT'S BEST",
       headline: board.san(move),
       eval: value,
-      meta: `${this._engineMeta(info)}   ${rightsText}`,
+      meta,
       muted: false,
       alternatives: alternatives.map((a) => ({ n: a.n, san: a.san, eval: a.eval, color: a.color })),
     };

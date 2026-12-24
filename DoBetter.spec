@@ -2,7 +2,7 @@
 """PyInstaller recipe for DoBetter.
 
 Windows: one portable "DoBetter.exe".
-Linux:   one "chess-helper" binary (packaged further by the release workflow).
+Linux:   one "dobetter" binary (packaged further by the release workflow).
 macOS:   "DoBetter.app".
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH)
 APP_VERSION = re.search(
     r'^APP_VERSION\s*=\s*"([^"]+)"',
-    (ROOT / "chess_helper" / "config.py").read_text(encoding="utf-8"),
+    (ROOT / "dobetter" / "config.py").read_text(encoding="utf-8"),
     re.M,
 ).group(1)
 
@@ -180,7 +180,7 @@ if sys.platform == "darwin":
         coll,
         name="DoBetter.app",
         icon=str(ROOT / "assets" / "icon.png"),
-        bundle_identifier="io.github.ecl4ts.chesshelper",
+        bundle_identifier="io.github.ecl4ts.dobetter",
         version=APP_VERSION,
         info_plist={
             "CFBundleShortVersionString": APP_VERSION,
@@ -195,7 +195,7 @@ else:
         a.binaries,
         a.datas,
         [],
-        name="DoBetter" if windows else "chess-helper",
+        name="DoBetter" if windows else "dobetter",
         runtime_tmpdir=None,
         icon=str(ROOT / "assets" / "icon.ico") if windows else None,
         version=_windows_version_file() if windows else None,

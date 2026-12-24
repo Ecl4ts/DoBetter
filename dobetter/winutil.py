@@ -67,10 +67,17 @@ def set_dpi_awareness() -> None:
         pass
 
 
+def allow_front() -> None:
+    """Let another program take the foreground. Windows only lets a program
+    the user has just started pass that on."""
+    if sys.platform == "win32":
+        user32.AllowSetForegroundWindow(wintypes.DWORD(-1))  # any program
+
+
 def set_app_id() -> None:
     if sys.platform == "win32":
         try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ChessHelper.App.1")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DoBetter.App.1")
         except Exception:
             pass
 

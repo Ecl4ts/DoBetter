@@ -1,5 +1,5 @@
 // Which colour a chess site shows at the bottom, read from the board's
-// coordinate labels. Port of chess_helper/coordinates.py.
+// coordinate labels. Port of dobetter/coordinates.py.
 //
 // Most sites print the files (a-h) along the bottom row and the ranks (1-8)
 // down one side, small, in a corner of each square and in the colour of the

@@ -5,7 +5,7 @@ from pathlib import Path
 import chess
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from chess_helper.vision import GLYPHS
+from dobetter.vision import GLYPHS
 
 FONT_PATH = Path(r"C:\Windows\Fonts\seguisym.ttf")
 LIGHT = (240, 217, 181)

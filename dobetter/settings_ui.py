@@ -487,8 +487,9 @@ ENGINE_HELP = {
     "auto": "Uses the first engine in your order that works. If it fails, the next one takes over.",
     "stockfish": "Uses Stockfish. If it can't run, the next engine in your order takes over.",
     "lc0": "Uses Lc0, which runs on your graphics card. If it can't run, the next engine in your order takes over.",
-    "maia": "Shows the move your opponent will likely play. In a game review it shows what a player of the "
-    "chosen rating would have played. Your own suggestions come from the first engine in your order.",
+    "maia": "Shows the move your opponent will likely play, if “Show Maia's guess at the opponent's move” is on (under Overlay). "
+    "In a game review it shows what a player of the chosen rating would have played. "
+    "Your own suggestions come from the first engine in your order.",
     "builtin": "Uses only the built-in engine.",
 }
 
@@ -1023,6 +1024,10 @@ class SettingsDialog(QDialog):
         hint_row.addWidget(self.hint_mode)
         hint_row.addStretch(1)
         layout.addLayout(hint_row)
+        self.hint_score = QCheckBox("Show the score in hint mode")
+        self.hint_score.setToolTip("Off: the score and the evaluation bar are hidden on your turn too, so they give nothing away.")
+        self.hint_score.setChecked(self.cfg.overlay.hint_score)
+        layout.addWidget(self.hint_score)
 
         feedback_row = QHBoxLayout()
         feedback_label = QLabel("Move feedback")
@@ -1050,6 +1055,10 @@ class SettingsDialog(QDialog):
         self.show_opponent = QCheckBox("Show the opponent's best reply")
         self.show_opponent.setChecked(self.cfg.overlay.show_opponent_best)
         layout.addWidget(self.show_opponent)
+        self.show_maia = QCheckBox("Show Maia's guess at the opponent's move")
+        self.show_maia.setToolTip("Needs Maia as the engine. It shows on the opponent's turn, whatever the two settings above say.")
+        self.show_maia.setChecked(self.cfg.overlay.show_maia)
+        layout.addWidget(self.show_maia)
         self.show_coords = QCheckBox("Draw coordinates on the board")
         self.show_coords.setChecked(self.cfg.overlay.show_coordinates)
         layout.addWidget(self.show_coords)
@@ -1862,9 +1871,11 @@ class SettingsDialog(QDialog):
         self.eval_bar.setChecked(defaults.overlay.eval_bar)
         self.show_opening.setChecked(defaults.overlay.show_opening)
         self.hint_mode.setCurrentIndex(max(0, self.hint_mode.findData(defaults.overlay.hint_mode)))
+        self.hint_score.setChecked(defaults.overlay.hint_score)
         self.move_feedback.setCurrentIndex(max(0, self.move_feedback.findData(defaults.overlay.move_feedback)))
         self.only_my_turn.setChecked(defaults.overlay.only_my_turn)
         self.show_opponent.setChecked(defaults.overlay.show_opponent_best)
+        self.show_maia.setChecked(defaults.overlay.show_maia)
         self.show_coords.setChecked(defaults.overlay.show_coordinates)
         self.show_buttons.setChecked(defaults.overlay.show_buttons)
         self.beep.setChecked(defaults.ui.beep_on_move)
@@ -1932,9 +1943,11 @@ class SettingsDialog(QDialog):
         o.eval_bar = self.eval_bar.isChecked()
         o.show_opening = self.show_opening.isChecked()
         o.hint_mode = str(self.hint_mode.currentData())
+        o.hint_score = self.hint_score.isChecked()
         o.move_feedback = str(self.move_feedback.currentData())
         o.only_my_turn = self.only_my_turn.isChecked()
         o.show_opponent_best = self.show_opponent.isChecked()
+        o.show_maia = self.show_maia.isChecked()
         o.show_coordinates = self.show_coords.isChecked()
         o.show_buttons = self.show_buttons.isChecked()
         r = self.cfg.recognition

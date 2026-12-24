@@ -8,11 +8,12 @@ import os
 import sys
 import time
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Optional
 
 import chess
 import numpy as np
-from PySide6.QtCore import QObject, QRectF, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QLockFile, QObject, QRectF, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -66,6 +67,7 @@ from .position import (
     game_over,
     match_observed_position,
     screen_conflicts,
+    starts_over,
 )
 from .settings_ui import SettingsDialog
 from .theme import apply_theme
@@ -83,9 +85,10 @@ from .vision import (
     square_for_index,
     start_position_labels,
 )
-from .widgets import format_eval
+from .widgets import format_eval, own_side
 from . import sounds
 from .winutil import (
+    allow_front,
     board_covered,
     cursor_pos,
     is_desktop_window,
@@ -972,7 +975,7 @@ class Controller(QObject):
             self._touch()
             return
 
-        if not any(self.board.legal_moves) and self._next_game(extracted):
+        if self._game_is_over(extracted) and self._next_game(extracted):
             return
 
         previous = self.board
@@ -982,6 +985,10 @@ class Controller(QObject):
             castling_mode="home",
             tracker=self.tracker,
         )
+
+        if (match.conflicts or match.resynced) and starts_over(previous, self.classification):
+            if self._next_game(extracted):
+                return
 
         accept_conflicts = False
         if match.conflicts and not match.resynced:
@@ -1076,10 +1083,22 @@ class Controller(QObject):
         self._update_overlay()
         self._touch()
 
+    def _game_is_over(self, extracted: ExtractedBoard) -> bool:
+        """Whether the tracked game can't go on: it ended on the board, or
+        (after a resignation, say) the screen shows the starting position or
+        more new pieces than a site's promotion picker lays over the board:
+        three, and perhaps its close button."""
+        on_screen = sum(feature.occupied() for feature in extracted.features)
+        return (
+            not any(self.board.legal_moves)
+            or on_screen > len(self.board.piece_map()) + 4
+            or start_position_labels(extracted.features) is not None
+        )
+
     def _next_game(self, extracted: ExtractedBoard) -> bool:
-        """After a mate or stalemate the tracked game can't go on, so a
-        screen that plainly shows other pieces holds a new game: the next
-        puzzle, or a rematch. Before, such a screen was compared with the
+        """Once the tracked game can't go on (see ``_game_is_over`` and
+        ``starts_over``), a screen that plainly shows other pieces holds a
+        new game: the next puzzle, or a rematch. Before, such a screen was compared with the
         final position only, and where most squares still matched (most are
         empty) the finished game, and "Checkmate", stayed up.
 
@@ -1467,6 +1486,8 @@ class Controller(QObject):
             )
             self._touch()
             return True
+        if self.board is not None and starts_over(self.board, self.classification):
+            self.tracker.reset()  # another game: the last one's castling limits are over
         read = build_board_from_classification(
             self.classification,
             dialog.result_turn,
@@ -2300,15 +2321,22 @@ class Controller(QObject):
             reading = self._bar_reading()
             if reading is not None:
                 self._bar_value = reading
-        if show_bar and self._bar_value is not None:
+        if show_bar and self._bar_value is not None and not self.score_hidden():
             self.overlay.set_eval_bar(True, self._bar_value[0], self._bar_value[1])
         else:
             self.overlay.set_eval_bar(show_bar, None, "")
         text, colour = self._overlay_note()
         self.overlay.set_note(text, colour)
 
-    def _hinting(self) -> bool:
+    def hinting(self) -> bool:
         return self.cfg.overlay.hint_mode in ("piece", "tactic") and self._is_my_turn()
+
+    def score_hidden(self) -> bool:
+        return self.hinting() and not self.cfg.overlay.hint_score
+
+    def own_score(self, line: dict) -> tuple[Optional[int], Optional[int]]:
+        """(centipawns, mate) of an engine line: + is good for the user."""
+        return own_side(line.get("score_cp"), line.get("mate"), self._user_colour() == chess.WHITE)
 
     def _tactic_hint(self, info: dict) -> str:
         board = self.board
@@ -2346,14 +2374,14 @@ class Controller(QObject):
             return "Careful: only one move holds"
         return "No tactic: play a solid move"
 
-    def _show_hint(self, move: chess.Move, info: dict, meta: str) -> None:
-        board = self.board
+    def hint_text(self) -> str:
+        """What hint mode says about the finished search instead of its move."""
+        move = self.best_move()
+        if move is None:
+            return ""
         if self.cfg.overlay.hint_mode == "piece":
-            piece = board.piece_at(move.from_square)
-            name = chess.piece_name(piece.piece_type) if piece is not None else "piece"
-            self.overlay.set_hint(move.from_square, "HINT", f"Move your {name}", "", meta)
-        else:
-            self.overlay.set_hint(None, "HINT", self._tactic_hint(info), "", meta)
+            return f"Move your {chess.piece_name(self.board.piece_type_at(move.from_square))}"
+        return self._tactic_hint(self.best_info)
 
     def cycle_hint_mode(self) -> None:
         """Off -> highlight the piece -> say whether there's a tactic -> off."""
@@ -2772,9 +2800,10 @@ class Controller(QObject):
                 san = self.board.san(move)
             except Exception:
                 san = move.uci()
-            value = format_eval(result.get("score_cp"), result.get("mate"))
             depth = result.get("depth", 0)
-            detail = f"{san} · {value}"
+            detail = self.hint_text() if self.hinting() else san
+            if not self.score_hidden():
+                detail += f" · {format_eval(*self.own_score(result))}"
             if depth:
                 detail += f" · depth {depth}"
             if result.get("cached"):
@@ -2811,11 +2840,22 @@ class Controller(QObject):
         self._touch()
 
     # ----------------------------------------------------------------- Maia
+    def _maia_wanted(self) -> bool:
+        """Whether to guess the next move: the opponent's, with Maia on."""
+        game = self.game_board()
+        return (
+            self.maia_on
+            and self.cfg.overlay.show_maia
+            and game is not None
+            and not self._is_my_turn()
+            and not game_over(game)
+        )
+
     def _ask_maia(self) -> None:
         """Ask for the opponent's likely moves, if they are not known yet."""
-        game = self.game_board()
-        if not self.maia_on or game is None or self._is_my_turn():
+        if not self._maia_wanted():
             return
+        game = self.game_board()
         rating = self.cfg.engine.maia_rating
         if self._likely[:2] != (game.fen(), rating):
             self.maia.predict(game, rating)
@@ -2835,12 +2875,7 @@ class Controller(QObject):
     def likely_moves(self) -> list[tuple[chess.Move, str, str]]:
         """The opponent's likely moves now, best first: (move, SAN, "45%")."""
         board = self.board
-        if (
-            not self.maia_on
-            or board is None
-            or self._is_my_turn()
-            or self._likely[:2] != (board.fen(), self.cfg.engine.maia_rating)
-        ):
+        if not self._maia_wanted() or self._likely[:2] != (board.fen(), self.cfg.engine.maia_rating):
             return []
         out = []
         for uci, percent in self._likely[2]:
@@ -3076,7 +3111,7 @@ class Controller(QObject):
             # limit. The moves it is weighing meanwhile can be shown as thin
             # candidate arrows.
             progress = self._engine_meta(info) if info else str(self.engine_name)
-            if self._hinting():
+            if self.hinting():
                 candidates = []  # the arrows would give the hint away
             else:
                 candidates = self._candidate_moves(info, set(), self.cfg.overlay.candidates)
@@ -3086,8 +3121,23 @@ class Controller(QObject):
         if move is None:
             overlay.set_message("NO MOVE", "No legal move found")
             return
-        if mine and self._hinting():
-            self._show_hint(move, info, f"{self._engine_meta(info)}   {rights_text}")
+        meta = f"{self._engine_meta(info)}   {rights_text}"
+        score = info
+        if info.get("mate") is None:
+            known = self._mate_known(board)
+            if known is not None:
+                losing = int(known["mate"]) * (1 if board.turn == chess.WHITE else -1) < 0
+                if losing or known.get("best") == move.uci():
+                    score = {"mate": known["mate"]}
+        value = format_eval(*self.own_score(score))
+        if self.hinting():
+            overlay.set_hint(
+                move.from_square if self.cfg.overlay.hint_mode == "piece" else None,
+                "HINT",
+                self.hint_text(),
+                "" if self.score_hidden() else value,
+                meta,
+            )
             return
 
         def san_of(m: chess.Move) -> str:
@@ -3113,21 +3163,13 @@ class Controller(QObject):
                     alt.from_square,
                     alt.to_square,
                     san_of(alt),
-                    format_eval(line.get("score_cp"), line.get("mate")),
+                    format_eval(*self.own_score(line)),
                 )
             )
         candidates: list[tuple[int, int]] = []
         o = self.cfg.overlay
         if o.keep_candidates and o.candidates > len(seen):
             candidates = self._candidate_moves(info, seen, o.candidates - len(seen))
-        meta = f"{self._engine_meta(info)}   {rights_text}"
-        value = format_eval(info.get("score_cp"), info.get("mate"))
-        if info.get("mate") is None:
-            known = self._mate_known(board)
-            if known is not None:
-                losing = int(known["mate"]) * (1 if board.turn == chess.WHITE else -1) < 0
-                if losing or known.get("best") == move.uci():
-                    value = format_eval(None, known["mate"])
         overlay.set_move(
             move.from_square,
             move.to_square,
@@ -3170,8 +3212,13 @@ class Controller(QObject):
 def _setup_logging() -> None:
     try:
         folder = appdata_dir()
+        try:
+            for old in folder.glob("chess_helper.log*"):  # its name up to 26.4.0
+                old.replace(folder / old.name.replace("chess_helper", "dobetter"))
+        except OSError:
+            pass  # an old copy still has it open
         handler = RotatingFileHandler(
-            folder / "chess_helper.log",
+            folder / "dobetter.log",
             maxBytes=1_500_000,
             backupCount=2,
             encoding="utf-8",
@@ -3233,6 +3280,52 @@ def _offer_old_folder_cleanup(window, moved: Optional[migration.Migration]) -> N
         logging.info("Keeping the old settings folder %s", old)
 
 
+def _claim_settings_folder() -> Optional[QLockFile]:
+    """The lock that keeps a second copy off our files; None if one is running."""
+    lock = QLockFile(str(appdata_dir() / "app.lock"))
+    # No file: the folder can't hold one, which must not keep the app closed.
+    if lock.tryLock(0) or not os.path.exists(lock.fileName()):
+        return lock
+    return None
+
+
+def _show_request() -> Path:
+    """A second copy makes this file to ask the first one for its window."""
+    return appdata_dir() / "show.request"
+
+
+def _show_running_copy() -> bool:
+    """Ask the copy that is already running to come to the front."""
+    request = _show_request()
+    allow_front()
+    try:
+        request.touch()
+        for _ in range(50):
+            if not request.exists():
+                return True
+            time.sleep(0.1)
+        request.unlink(missing_ok=True)
+    except OSError as exc:
+        logging.warning("Could not ask the running copy for its window: %s", exc)
+    return False
+
+
+def _answer_show_requests(window: MainWindow) -> None:
+    request = _show_request()
+
+    def answer() -> None:
+        if request.exists():
+            window.show_window()
+            try:
+                request.unlink()
+            except OSError as exc:
+                logging.warning("Could not remove %s: %s", request, exc)
+
+    watcher = QFileSystemWatcher([str(request.parent)], window)
+    watcher.directoryChanged.connect(answer)
+    answer()  # it may have come while this copy was starting
+
+
 def run_app(argv: Optional[list[str]] = None) -> int:
     set_dpi_awareness()
     set_app_id()
@@ -3264,6 +3357,18 @@ def run_app(argv: Optional[list[str]] = None) -> int:
         app.setWindowIcon(QIcon(str(icon_path)))
     apply_theme(app)
 
+    lock = _claim_settings_folder()
+    if lock is None:
+        logging.info("Another copy is already running; closing this one")
+        if not _show_running_copy():
+            QMessageBox.information(
+                None,
+                APP_NAME,
+                f"{APP_NAME} is already running but doesn't answer. If you can't see its window, "
+                "close it in the Task Manager and start it again.",
+            )
+        return 0
+
     cfg = load_config()
     controller = Controller(app, cfg)
     window = MainWindow(controller, cfg)
@@ -3276,13 +3381,14 @@ def run_app(argv: Optional[list[str]] = None) -> int:
                 window,
                 APP_NAME,
                 "Something went wrong. The details were written to "
-                f"{appdata_dir() / 'chess_helper.log'}\n\n{exc}",
+                f"{appdata_dir() / 'dobetter.log'}\n\n{exc}",
             )
         except Exception:
             pass
 
     sys.excepthook = excepthook
     window.show()
+    _answer_show_requests(window)
 
     try:
         _offer_old_folder_cleanup(window, moved)
@@ -3309,6 +3415,7 @@ def run_app(argv: Optional[list[str]] = None) -> int:
             controller.engine.shutdown()
         except Exception:
             logging.exception("Engine shutdown failed")
+    lock.unlock()  # the updated copy started below needs it
     if updates.relaunch_exe is not None:
         try:
             updater.relaunch(updates.relaunch_exe)

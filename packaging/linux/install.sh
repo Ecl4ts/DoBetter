@@ -58,12 +58,13 @@ sys.exit(1)
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "Downloading $URL"
-curl -fL --progress-bar -o "$TMP/chess-helper.deb" "$URL"
-sudo apt-get install -y "$TMP/chess-helper.deb"
+curl -fL --progress-bar -o "$TMP/dobetter.deb" "$URL"
+sudo apt-get install -y "$TMP/dobetter.deb"
 
 cat <<'EOF'
 
-DoBetter is installed. Start it from your app menu or run: chess-helper
+DoBetter is installed. Start it from your app menu or run: dobetter
+(version 26.4.0 and older: chess-helper)
 
 Global hotkeys are Windows-only; use the overlay buttons and the window.
 The DoBetter browser extension also works in Chrome, Brave, Edge and other

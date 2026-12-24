@@ -1,7 +1,7 @@
 // Side panel: the extension's main window. Connects the controller to the
 // browser (tabs, capture, storage, shortcuts) and draws the dashboard.
 
-import { Controller, formatEval } from "../lib/controller.js";
+import { Controller } from "../lib/controller.js";
 import { Store, COMMAND_LABELS, SOUND_EVENTS, BUNDLED_SOUNDS, soundLabel, THINK_TIME_STEPS_MS, formatThinkTime, thinkTimeIndex } from "../lib/config.js";
 import { TabCapture, bitmapRegion, imageToBlob } from "../lib/capture.js";
 import { Engine, ENGINE_NAMES } from "../lib/engine.js";
@@ -24,10 +24,9 @@ const FULL_START_TIMEOUT_MS = 120000;
 // Sites where the panel looks for a board on its own; others need a click.
 const CHESS_HOSTS = ["lichess.org", "chess.com", "chess24.com", "chesstempo.com", "chessbase.com", "worldchess.com", "playstrategy.org", "chessable.com"];
 const WHATS_NEW = [
-  "Review game: accuracy for both sides, a win-chance graph and every move graded from Best to Blunder, with the better move. Copy or download the game as PGN with its evaluations.",
-  "Move feedback: after each of your moves a badge on the board says how good it was, and a sound plays on a mistake or blunder. Choose My moves, Both sides or Off in Settings.",
-  "Hint mode for practice: show only the piece to move, or only say whether there's a tactic, instead of the best move. Cycle it with the ? button on the move panel.",
-  "An evaluation bar beside the board, the opening's name on the move panel, and a power saver: while the panel is hidden the board isn't read, and when hidden or on battery Stockfish doesn't think ahead.",
+  "Scores are from your side: + now always means good for you, with the black pieces too. The bar beside the board still shows White's share.",
+  "Hint mode no longer names the move in the status line. \"Show the score with a hint\" in Settings chooses whether the score and the evaluation bar stay visible on your turn.",
+  "A new game after a resignation, a loss on time or an agreed draw starts fresh, so castling is suggested again.",
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -48,7 +47,7 @@ const sounds = new Sounds(urlFor);
 // ------------------------------------------------------------------ browser glue
 async function sendToTab(msg) {
   if (tabId === null) throw new Error("No tab");
-  return chrome.tabs.sendMessage(tabId, { ...msg, target: "chess-helper-page" });
+  return chrome.tabs.sendMessage(tabId, { ...msg, target: "dobetter-page" });
 }
 
 const host = {
@@ -231,7 +230,7 @@ async function downloadDebugImage() {
   const blob = await imageToBlob(img);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `chess-helper-board-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
+  a.download = `dobetter-board-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
@@ -375,7 +374,7 @@ function render() {
   } else {
     $("best-move").textContent = move && board ? board.san(move) : "—";
   }
-  $("eval-value").textContent = info.best_move && !hinting ? formatEval(info.score_cp, info.mate) : "—";
+  $("eval-value").textContent = info.best_move && !c.scoreHidden() ? c.scoreText(info) : "—";
   const bits = [];
   if (info.best_move) {
     bits.push(info.engine || engine.name);
@@ -401,12 +400,13 @@ function render() {
       } catch {
         // keep UCI
       }
-      row.append(disc, `${san}  ${formatEval(line.score_cp, line.mate)}`);
+      row.append(disc, `${san}  ${c.scoreText(line)}`);
       lines.appendChild(row);
     });
   }
   let pawns = 0;
-  if (info.mate !== null && info.mate !== undefined) pawns = info.mate > 0 ? 10 : -10;
+  if (c.scoreHidden()) pawns = 0;
+  else if (info.mate !== null && info.mate !== undefined) pawns = info.mate > 0 ? 10 : -10;
   else if (typeof info.score_cp === "number") pawns = info.score_cp / 100;
   const share = 50 + 50 * (2 / (1 + Math.exp(-0.45 * pawns)) - 1);
   $("eval-fill").style.height = `${Math.max(2, Math.min(98, share))}%`;
@@ -611,6 +611,7 @@ const SETTINGS = [
     ["overlay.move_feedback", "select", "Move feedback", [["off", "Off"], ["mine", "Only my moves"], ["both", "My moves and the opponent's"]], null, null,
       "A badge on the board grades each move from Best to Blunder, yours and the opponent's. Meant for games against the computer and analysis."],
     ["overlay.hint_mode", "select", "Hints", [["off", "Off: show the best move"], ["piece", "Only the piece to move"], ["tactic", "Only say if there's a tactic"]]],
+    ["overlay.hint_score", "check", "Show the score with a hint", null, null, null, "Off: the score and the evaluation bar are hidden on your turn too, so they give nothing away."],
   ]],
   ["Engine", [
     ["engine.variant", "select", "Stockfish (applies after reopening the panel)", [["full", "Full: strongest (big network)"], ["lite", "Lite: starts faster, a little weaker"]]],
@@ -722,7 +723,7 @@ function buildSettings() {
     controller.settingChanged(path);
     controller._updateTimers();
     if (path.startsWith("overlay.") || path.startsWith("engine.")) {
-      if (controller.board && (path === "overlay.arrows" || path === "overlay.candidates" || path === "overlay.hint_mode" || path.startsWith("engine.") || path.includes("my_turn") || path.includes("opponent"))) {
+      if (controller.board && (path === "overlay.arrows" || path === "overlay.candidates" || path.startsWith("overlay.hint_") || path.startsWith("engine.") || path.includes("my_turn") || path.includes("opponent"))) {
         controller._beginAnalysis();
       }
       controller.updateOverlay();
@@ -819,12 +820,12 @@ async function main() {
 
   chrome.runtime.onMessage.addListener((msg, sender) => {
     if (!msg) return;
-    if (msg.source === "chess-helper-page") {
+    if (msg.source === "dobetter-page") {
       if (!sender.tab || sender.tab.id !== tabId) return;
       if (msg.type === "activity") controller.pageActivity();
       else if (msg.type === "boardLost") controller.boardLost();
       else if (msg.type === "button" && actions[msg.action]) run(actions[msg.action]);
-    } else if (msg.source === "chess-helper-background" && msg.type === "command") {
+    } else if (msg.source === "dobetter-background" && msg.type === "command") {
       if (msg.windowId !== undefined && msg.windowId !== windowId) return;
       const action = actions[msg.command];
       if (action) {

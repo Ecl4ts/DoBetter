@@ -3,7 +3,6 @@
 // worked out by the quick evaluator at review priority.
 
 import { WHITE } from "../lib/chess.js";
-import { formatEval } from "../lib/controller.js";
 import { REVIEW } from "../lib/quick.js";
 import { badgeSvg, drawBadge } from "../lib/grade-icons.js";
 import {
@@ -223,7 +222,7 @@ export class ReviewDialog {
       const ev = this._evalFor(after);
       let value = "…";
       if (done !== null) value = done >= 100 ? "1-0" : done <= 0 ? "0-1" : "½-½";
-      else if (ev) value = formatEval(ev.cp, ev.mate);
+      else if (ev) value = this.controller.scoreText({ score_cp: ev.cp, mate: ev.mate });
       cell(value, "num");
       body.appendChild(tr);
     });

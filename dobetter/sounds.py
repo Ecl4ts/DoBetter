@@ -168,7 +168,7 @@ class SoundPlayer:
         if len(self._aliases) >= self.MAX_OPEN:
             self.close()
         self._counter += 1
-        alias = f"chesshelper_snd{self._counter}"
+        alias = f"dobetter_snd{self._counter}"
         if self._mci(f'open "{key}" type mpegvideo alias {alias}') != 0:
             self._broken.add(key)
             return None

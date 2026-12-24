@@ -1,5 +1,5 @@
 // Move grading, accuracy, PGN and opening names. The expected numbers come
-// from the desktop app's chess_helper/review.py on the same input.
+// from the desktop app's dobetter/review.py on the same input.
 
 import test from "node:test";
 import assert from "node:assert/strict";

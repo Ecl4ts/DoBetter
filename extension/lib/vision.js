@@ -1,5 +1,5 @@
 // Square features, the learned template library and piece grouping.
-// Port of chess_helper/vision.py.
+// Port of dobetter/vision.py.
 
 import {
   crop,

@@ -1,5 +1,5 @@
 // Building positions from recognised squares and matching screen reads to
-// legal moves. Port of chess_helper/position.py.
+// legal moves. Port of dobetter/position.py.
 
 import {
   Board,
@@ -82,6 +82,23 @@ export function screenConflicts(board, classification) {
     }
   }
   return out;
+}
+
+/**
+ * Whether a screen that no legal move leads to shows another game than
+ * ``board``: a king or rook, or any two pieces, are back where a game starts.
+ * (Or moves were taken back; the lost castling rights are then usually back
+ * as well.)
+ */
+export function startsOver(board, classification) {
+  const start = new Board();
+  const back = classification.cells
+    .filter(({ index, label }) => {
+      const sq = squareForIndex(index);
+      return label && label === start.symbolAt(sq) && label !== board.symbolAt(sq);
+    })
+    .map(({ label }) => label.toLowerCase());
+  return back.length > 1 || back.includes("k") || back.includes("r");
 }
 
 function cellScore(expected, cell) {

@@ -15,7 +15,7 @@ import { BLUNDER, ICONS, evalKey } from "../lib/review.js";
 
 const START = new Board().fen();
 
-/** ``table``: epd -> { cp (White's view), best }. Unknown positions: 0.00 and the first legal move. */
+/** ``table``: epd -> { cp or mate (White's view), best }. Unknown positions: 0.00 and the first legal move. */
 function tableWorker(table, log = []) {
   return () => {
     let board = null;
@@ -34,8 +34,8 @@ function tableWorker(table, log = []) {
           log.push(board.epd());
           const entry = table[board.epd()] || {};
           const best = entry.best || board.legalMoves()[0].uci();
-          const cp = (entry.cp ?? 0) * (board.turn === WHITE ? 1 : -1);
-          reply(`info depth 14 multipv 1 score cp ${cp} nodes 9000 pv ${best}`);
+          const score = (entry.mate ?? entry.cp ?? 0) * (board.turn === WHITE ? 1 : -1);
+          reply(`info depth 14 multipv 1 score ${entry.mate ? "mate" : "cp"} ${score} nodes 9000 pv ${best}`);
           reply(`bestmove ${best}`);
         }
       },
@@ -221,6 +221,39 @@ test("hint mode shows the piece, not the move", async () => {
   controller.cycleHintMode();
   assert.equal(controller.cfg.overlay.hint_mode, "off");
   controller.dispose();
+});
+
+test("a hint keeps the move secret, and the score too if the user wants", async () => {
+  const { controller } = setup({ [new Board().epd()]: { cp: 30, best: "g1f3" } });
+  controller.cfg.overlay.hint_mode = "piece";
+  for (const withScore of [true, false]) {
+    controller.cfg.overlay.hint_score = withScore;
+    controller.loadFen(START);
+    await settle(150);
+    const model = controller.overlayModel();
+    assert.ok(!controller.footer.includes("Nf3"), controller.footer);
+    assert.ok(controller.footer.startsWith("Move your knight"), controller.footer);
+    assert.equal(controller.footer.includes("+0.30"), withScore, controller.footer);
+    assert.equal(model.hud.eval, withScore ? "+0.30" : "");
+    assert.equal(model.evalBar.white !== null, withScore);
+    assert.equal(controller.scoreHidden(), !withScore);
+  }
+  controller.dispose();
+});
+
+test("scores are from the user's side, the bar shows White's share", async () => {
+  const fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+  for (const [score, shown] of [[{ cp: 30 }, "-0.30"], [{ cp: -30 }, "+0.30"], [{ mate: 3 }, "-M3"], [{ mate: -3 }, "M3"]]) {
+    const { controller } = setup({ [new Board(fen).epd()]: { ...score, best: "e7e5" } });
+    controller.cfg.board.user_color = "black";
+    controller.loadFen(fen);
+    await settle(150);
+    const model = controller.overlayModel();
+    assert.equal(model.hud.eval, shown);
+    assert.ok(controller.footer.includes(` · ${shown} · `), controller.footer);
+    assert.equal(model.evalBar.white > 50, (score.mate ?? score.cp) > 0);
+    controller.dispose();
+  }
 });
 
 test("tactic hints", () => {

@@ -1,4 +1,4 @@
-// Irreversible castling rights. Port of chess_helper/castling.py.
+// Irreversible castling rights. Port of dobetter/castling.py.
 
 import { BLACK, KING, ROOK, WHITE, codeColor, codeType, pieceCode, RIGHT_BITS } from "./chess.js";
 

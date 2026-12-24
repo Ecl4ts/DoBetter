@@ -611,7 +611,7 @@ def hud_height(alternatives: Sequence[tuple[int, str, str]] = ()) -> float:
 
 
 def _eval_colour(eval_text: str) -> QColor:
-    return QColor(129, 182, 76, 255) if eval_text.startswith("+") else QColor(186, 186, 186, 255)
+    return QColor(129, 182, 76, 255) if eval_text.startswith(("+", "M")) else QColor(186, 186, 186, 255)
 
 
 def draw_hud(

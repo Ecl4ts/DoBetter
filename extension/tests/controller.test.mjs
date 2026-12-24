@@ -13,7 +13,7 @@ import { defaultConfig } from "../lib/config.js";
 import { crop } from "../lib/imgproc.js";
 import { Engine } from "../lib/engine.js";
 import { PieceModel, AutoPieceIdentifier } from "../lib/pieceid.js";
-import { TemplateLibrary } from "../lib/vision.js";
+import { TemplateLibrary, squareForIndex } from "../lib/vision.js";
 import { Board, Move } from "../lib/chess.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -154,5 +154,50 @@ test("reads a middlegame with the bundled model", async () => {
     assert.ok(controller.labelRequest, "either a position or a labelling request");
     assert.ok(controller.labelRequest.groups.length > 0);
   }
+  controller.dispose();
+});
+
+test("a new game after a resignation starts with full castling rights", async () => {
+  const { controller, meta, screen } = setup("start");
+  await controller.autoDetect();
+  await controller._busyPromise;
+  // Neither side may castle any more, Black is to move, and pieces were traded.
+  const unfinished = "3r2k1/5ppp/8/8/8/8/5PPP/3R2K1 b - - 0 30";
+  const scan = async () => {
+    // A doubtful frame is looked at again.
+    for (let i = 0; i < 3; i++) {
+      clearTimeout(controller._confirmTimer);
+      await controller._scan("force");
+    }
+  };
+  assert.equal(controller.loadFen(unfinished), "");
+  await scan();
+  assert.equal(controller.board.epd(), new Board().epd());
+
+  // The first moves are already on the board when it is first seen.
+  assert.equal(controller.loadFen(unfinished), "");
+  swapSquares(screen, meta.rect, "e2", "e4");
+  swapSquares(screen, meta.rect, "e7", "e5");
+  await scan();
+  assert.equal(controller.board.epd(), "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -");
+
+  // The game was given up early: no missing pieces give the new one away.
+  assert.equal(controller.loadFen("r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQ1RK1 b - - 0 6"), "");
+  await scan();
+  assert.equal(controller.board.epd(), "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -");
+
+  // Recalibrating on the new game's board starts it afresh too.
+  assert.equal(controller.loadFen("r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQ1RK1 w - - 0 6"), "");
+  await controller.recalibrate();
+  const labels = Array.from({ length: 64 }, (_, i) => new Board("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w").symbolAt(squareForIndex(i)));
+  controller.applyLabels(labels, "white");
+  assert.equal(controller.board.castlingText(), "KQkq");
+
+  // Three new pieces are no new game: a site's promotion picker adds as many.
+  swapSquares(screen, meta.rect, "b1", "c4");
+  swapSquares(screen, meta.rect, "g1", "f4");
+  assert.equal(controller.loadFen("rnbqkbnr/pppp1ppp/8/8/4P3/8/PPPP1PPP/R1BQKB1R w - - 0 30"), "");
+  await scan();
+  assert.equal(controller.board.castling, 0);
   controller.dispose();
 });

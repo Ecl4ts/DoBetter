@@ -1,5 +1,5 @@
 // Settings with defaults and clamping, stored in the extension's local storage.
-// Mirrors chess_helper/config.py (minus the desktop-only parts).
+// Mirrors dobetter/config.py (minus the desktop-only parts).
 
 export const APP_NAME = "DoBetter";
 export const MAX_CANDIDATES = 10;
@@ -126,6 +126,8 @@ export function defaultConfig() {
       // off = arrows as usual; piece = only light up the piece to move;
       // tactic = only say whether there is a tactic (no move shown).
       hint_mode: "off",
+      // Whether hint mode still shows the score.
+      hint_score: true,
       // Grade badge (best, good, mistake...) on the last move:
       // off | mine (your moves) | both (yours and the opponent's).
       move_feedback: "both",
@@ -199,7 +201,7 @@ export function sanitize(data) {
   }
   for (const name of [
     "enabled", "show_hud", "only_my_turn", "show_opponent_best", "show_coordinates", "animate", "keep_candidates",
-    "outline_board", "show_buttons", "eval_bar", "show_opening",
+    "outline_board", "show_buttons", "eval_bar", "show_opening", "hint_score",
   ]) {
     cfg.overlay[name] = bool(o[name], d.overlay[name]);
   }

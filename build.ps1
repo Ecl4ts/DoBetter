@@ -7,7 +7,7 @@ python -m pip install --disable-pip-version-check -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Could not install requirements." }
 
 Write-Host "Running PyInstaller..."
-python -m PyInstaller --noconfirm --clean ChessHelper.spec
+python -m PyInstaller --noconfirm --clean DoBetter.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
 $exe = Join-Path $PSScriptRoot "dist\DoBetter.exe"

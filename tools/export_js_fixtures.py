@@ -23,9 +23,9 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from chess_helper.board_locator import _grid_score, canonical_board, refine_board_rect, warp_board  # noqa: E402
-from chess_helper.piece_id import AutoPieceIdentifier, cell_channels  # noqa: E402
-from chess_helper.vision import (  # noqa: E402
+from dobetter.board_locator import _grid_score, canonical_board, refine_board_rect, warp_board  # noqa: E402
+from dobetter.piece_id import AutoPieceIdentifier, cell_channels  # noqa: E402
+from dobetter.vision import (  # noqa: E402
     GLYPHS,
     TemplateLibrary,
     cluster_occupied,

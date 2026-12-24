@@ -1,7 +1,7 @@
 // Move-grade badges for the panel: a disc of the grade's colour with a white
 // icon, as an SVG element or drawn on a canvas. The shapes are ICONS in
 // review.js (a 24 x 24 box); the board overlay draws the same shapes itself.
-// Port of chess_helper/grade_icons.py.
+// Port of dobetter/grade_icons.py.
 
 import { COLOURS, ICONS, LABELS, SYMBOLS } from "./review.js";
 

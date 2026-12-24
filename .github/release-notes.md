@@ -5,11 +5,11 @@
 | Windows 10/11 (64-bit) | `DoBetter-*-windows-x64.exe`: portable, no install needed |
 | Chrome, Edge, Brave and other Chromium browsers | `DoBetter-*-chrome-extension.zip`: see **Browser extension** below |
 | macOS (Apple Silicon) | `DoBetter-*-macos-arm64.zip` |
-| Ubuntu / Debian / Mint | `chess-helper_*_amd64.deb`: `sudo apt install ./chess-helper_*.deb` |
-| Fedora / RHEL / openSUSE | `chess-helper-*.x86_64.rpm`: `sudo dnf install ./chess-helper-*.rpm` |
-| Arch / Manjaro / EndeavourOS | `chess-helper-*.pkg.tar.zst`: `sudo pacman -U chess-helper-*.pkg.tar.zst` |
+| Ubuntu / Debian / Mint | `dobetter_*_amd64.deb`: `sudo apt install ./dobetter_*.deb` |
+| Fedora / RHEL / openSUSE | `dobetter-*.x86_64.rpm`: `sudo dnf install ./dobetter-*.rpm` |
+| Arch / Manjaro / EndeavourOS | `dobetter-*.pkg.tar.zst`: `sudo pacman -U dobetter-*.pkg.tar.zst` |
 | Any Linux (x86_64) | `DoBetter-*-x86_64.AppImage` (needs libfuse2), or `DoBetter-*-linux-x64.tar.gz` |
-| Linux on ARM (arm64) | `chess-helper_*_arm64.deb` or `DoBetter-*-linux-arm64.tar.gz` |
+| Linux on ARM (arm64) | `dobetter_*_arm64.deb` or `DoBetter-*-linux-arm64.tar.gz` |
 | Source | `Source code (zip)` below |
 
 `SHA256SUMS.txt` lists the checksum of every file.

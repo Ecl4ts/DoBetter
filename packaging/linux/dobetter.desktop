@@ -2,7 +2,7 @@
 Type=Application
 Name=DoBetter
 Comment=Live chess board analysis with a move overlay
-Exec=chess-helper
-Icon=chess-helper
+Exec=dobetter
+Icon=dobetter
 Terminal=false
 Categories=Game;BoardGame;

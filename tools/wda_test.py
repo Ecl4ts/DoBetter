@@ -15,9 +15,9 @@ from PySide6.QtCore import QRectF, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
-from chess_helper.capture import ScreenCapture
-from chess_helper.overlay import OverlayWindow
-from chess_helper.winutil import physical_screen_rect, set_dpi_awareness
+from dobetter.capture import ScreenCapture
+from dobetter.overlay import OverlayWindow
+from dobetter.winutil import physical_screen_rect, set_dpi_awareness
 
 set_dpi_awareness()
 app = QApplication(sys.argv)

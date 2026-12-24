@@ -382,7 +382,7 @@ class MainWindow(QMainWindow):
         self.eval_value.setProperty("role", "value")
         eval_row.addWidget(self.eval_value)
         eval_row.addStretch(1)
-        self.eval_perspective = QLabel("WHITE POV")
+        self.eval_perspective = QLabel("+ IS GOOD FOR YOU")
         self.eval_perspective.setProperty("role", "micro")
         eval_row.addWidget(self.eval_perspective, 0, Qt.AlignmentFlag.AlignBottom)
         layout.addLayout(eval_row)
@@ -580,7 +580,7 @@ class MainWindow(QMainWindow):
             self.engine_note.setText("Built-in engine selected in Settings")
         else:
             note = f"{self.controller.engine_name} ready"
-            if self.controller.maia_on:
+            if self.controller.maia_on and cfg.overlay.show_maia:
                 note += f" · Maia {cfg.engine.maia_rating} guesses your opponent's moves"
             self.engine_note.setText(note)
         self.get_stockfish.setVisible(builtin and cfg.engine.kind != "builtin")
@@ -637,12 +637,7 @@ class MainWindow(QMainWindow):
     def refresh_board(self) -> None:
         controller = self.controller
         self.board_preview.set_image(controller.warped_image)
-        self.board_preview.set_state(
-            controller.classification,
-            controller.best_move(),
-            controller.last_move,
-            controller.thinking,
-        )
+        self._refresh_preview()
         if controller.board is None:
             self.board_meta.setText("No board selected")
             self.fen_edit.setText("")
@@ -662,6 +657,15 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self.confidence_label.setText("")
+
+    def _refresh_preview(self) -> None:
+        controller = self.controller
+        self.board_preview.set_state(
+            controller.classification,
+            None if controller.hinting() else controller.best_move(),
+            controller.last_move,
+            controller.thinking,
+        )
 
     def _likely_text(self) -> str:
         """Maia's guesses at the opponent's move, "" when there are none."""
@@ -730,17 +734,19 @@ class MainWindow(QMainWindow):
             self.engine_label.setText("Game over")
             return
 
-        cp = info.get("score_cp")
-        mate = info.get("mate")
+        hinting = controller.hinting()
+        score = {} if controller.score_hidden() else info
+        cp, mate = controller.own_score(score)
         if thinking and not info:
             self.eval_value.setText("…")
             self.eval_value.setStyleSheet(f"color: {TEXT_MUTED};")
         else:
             self.eval_value.setText(format_eval(cp, mate))
             self.eval_value.setStyleSheet(f"color: {eval_colour(cp, mate)};")
-        if info.get("engine_kind") == "lc0":
+        if score.get("engine_kind") == "lc0":
             # The bar keeps to Stockfish's scale, as on the overlay.
             cp, mate = controller.bar_eval() or (None, None)
+            cp, mate = controller.own_score({"score_cp": cp, "mate": mate})
         self.eval_bar.set_eval(cp, mate)
 
         engine = info.get("engine") or controller.engine_name or "Engine"
@@ -756,7 +762,7 @@ class MainWindow(QMainWindow):
             bits.append("thinking")
         self.engine_label.setText(" · ".join(bits))
 
-        move = controller.best_move()
+        move = None if hinting else controller.best_move()
         if move:
             try:
                 san = board.san(move)
@@ -772,6 +778,8 @@ class MainWindow(QMainWindow):
         likely = self._likely_text()
         if likely:
             self.pv_label.setText(likely)
+        elif hinting:
+            self.pv_label.setText("" if thinking else controller.hint_text())
         elif pv:
             try:
                 from .position import pv_san
@@ -783,7 +791,7 @@ class MainWindow(QMainWindow):
             self.pv_label.setText("")
 
         lines = info.get("lines") or []
-        if len(lines) > 1:
+        if len(lines) > 1 and not hinting:
             parts = []
             for i, line in enumerate(lines[:3], start=1):
                 san = "—"
@@ -791,7 +799,7 @@ class MainWindow(QMainWindow):
                     san = board.san(chess.Move.from_uci(line["best_move"]))
                 except Exception:
                     pass
-                parts.append(f"{i}. {san}  {format_eval(line.get('score_cp'), line.get('mate'))}")
+                parts.append(f"{i}. {san}  {format_eval(*controller.own_score(line))}")
             self.lines_label.setText("    ".join(parts))
             self.lines_label.show()
         else:
@@ -849,16 +857,12 @@ class MainWindow(QMainWindow):
         self.status_pill.setProperty("state", controller.status_kind)
         refresh(self.status_pill)
         self.footer_status.setText(controller.footer_message)
-        self.board_preview.set_state(
-            controller.classification,
-            controller.best_move(),
-            controller.last_move,
-            controller.thinking,
-        )
+        self._refresh_preview()
 
     # -------------------------------------------------------------- actions
     def show_window(self) -> None:
-        self.showNormal()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)  # keeps it maximised
+        self.show()
         self.raise_()
         self.activateWindow()
 

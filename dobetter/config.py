@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+log = logging.getLogger(__name__)
+
 APP_NAME = "DoBetter"
 APP_ID = "DoBetter"
 # The settings folder's name before the rename; see migration.py.
 LEGACY_APP_ID = "ChessHelper"
-APP_VERSION = "26.4.0"
+APP_VERSION = "26.4.1"
 
 DEFAULT_HOTKEYS = {
     "select_board": "Ctrl+Alt+B",
@@ -224,6 +227,8 @@ class OverlayConfig:
     show_hud: bool = True
     only_my_turn: bool = True
     show_opponent_best: bool = False
+    # Maia's guess at the opponent's move (with Maia chosen as the engine).
+    show_maia: bool = False
     show_coordinates: bool = False
     # Best move plus up to two runner-up moves drawn as fainter, numbered arrows.
     arrows: int = 3
@@ -249,6 +254,8 @@ class OverlayConfig:
     # off = arrows as usual; piece = only light up the piece to move;
     # tactic = only say whether there is a tactic (no move shown).
     hint_mode: str = "off"
+    # Whether hint mode still shows the score.
+    hint_score: bool = True
     # Grade badge (best, good, mistake...) on the last move:
     # off | mine (your moves) | both (yours and the opponent's).
     move_feedback: str = "both"
@@ -329,12 +336,18 @@ def load_config() -> Config:
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                _update_dataclass(cfg, data)
-                _migrate(cfg, data)
-        except Exception:
-            # Keep defaults if the file is corrupt.
-            pass
+            if not isinstance(data, dict):
+                raise ValueError("not a settings file")
+            _update_dataclass(cfg, data)
+            _migrate(cfg, data)
+        except Exception as exc:
+            # Start with defaults, but keep the file: the next save replaces it.
+            kept = path.with_name("config.broken.json")
+            log.error("Could not read %s (%s); keeping it as %s", path, exc, kept.name)
+            try:
+                path.replace(kept)
+            except OSError as problem:
+                log.error("Could not keep it: %s", problem)
     _sanitize(cfg)
     return cfg
 
@@ -375,6 +388,10 @@ def _migrate(cfg: Config, data: dict[str, Any]) -> None:
         if cfg.overlay.move_feedback == "mine":
             cfg.overlay.move_feedback = "both"
     cfg.overlay.feedback_version = 2
+
+    if isinstance(overlay, dict) and "show_maia" not in overlay:
+        # The guess used to follow the settings for the opponent's turn.
+        cfg.overlay.show_maia = cfg.overlay.show_opponent_best or not cfg.overlay.only_my_turn
 
     ui = data.get("ui")
     if isinstance(ui, dict) and "sounds" not in ui and isinstance(ui.get("sound"), str):
@@ -452,8 +469,8 @@ def _sanitize(cfg: Config) -> None:
         if not isinstance(value, str) or not value.startswith("#") or len(value) not in (4, 7, 9):
             setattr(o, name, getattr(d_overlay, name))
     for name in (
-        "enabled", "show_hud", "only_my_turn", "show_opponent_best", "show_coordinates", "animate",
-        "keep_candidates", "outline_board", "show_buttons", "eval_bar", "show_opening",
+        "enabled", "show_hud", "only_my_turn", "show_opponent_best", "show_maia", "show_coordinates", "animate",
+        "keep_candidates", "outline_board", "show_buttons", "eval_bar", "show_opening", "hint_score",
     ):
         setattr(o, name, _bool(getattr(o, name), getattr(d_overlay, name)))
     if o.hint_mode not in HINT_MODES:

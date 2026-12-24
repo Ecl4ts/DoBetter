@@ -2,6 +2,20 @@
 
 DoBetter shows this file's newest section the first time a new version is opened, and uses it to describe updates. Keep each version under a `## <version>` heading, newest first.
 
+## 26.4.1 — 2026-12-24
+
+### Changes
+- **Scores are from your side.** + now always means good for you. Up to 26.4.0 a score was White's, so with the black pieces a green +2.00 meant you were losing. This goes for the window, the move panel, the game review and the extension. The bar beside the board still shows White's share, and PGN files keep White's scores, as other chess programs expect.
+- **Hint mode keeps the move secret everywhere.** The main window still showed the best move, its line and its arrow, and the status line named it (in the extension too). Settings → Overlay → *Show the score in hint mode* chooses whether the score and the evaluation bar stay visible on your turn.
+- **Maia has its own switch.** Settings → Overlay → *Show Maia's guess at the opponent's move*. With Maia chosen as the engine, the guess used to show even when *Show the opponent's best reply* was off. The new switch starts on only if your settings already allowed advice on the opponent's turn.
+- **Starting DoBetter twice brings the open window to the front**, instead of opening a second copy. Two copies could damage the settings file.
+- **The last "Chess Helper" names are gone.** The log is now `dobetter.log` (the old one is carried over). On Linux the package and the command are now `dobetter`; the new package replaces `chess-helper`. On macOS, allow Screen Recording once more, because the app has a new identifier. If you pinned DoBetter to the Windows taskbar, you may have to pin it again.
+
+### Fixes
+- **A new game starts fresh.** When a game ended by resignation, on time or by an agreed draw, the next game with the same colours could keep the old game's lost castling rights and side to move, so castling was never suggested. DoBetter and the extension now see that a new game started, also when its first moves are already on the board, however early the last game ended. *Recalibrate* and *Fix pieces* on a new game's board start it fresh too.
+- **Mates are green.** The move panel showed a forced win, such as M3, in grey.
+- **A damaged settings file is kept.** If `config.json` can't be read, DoBetter still starts with default settings, but keeps the old file as `config.broken.json` instead of overwriting it.
+
 ## 26.4.0 — 2026-12-22
 
 ### Engines

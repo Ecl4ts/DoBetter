@@ -174,7 +174,7 @@ class _HotkeyThread(threading.Thread):
     """
 
     def __init__(self, on_hotkey) -> None:
-        super().__init__(name="ChessHelperHotkeys", daemon=True)
+        super().__init__(name="DoBetterHotkeys", daemon=True)
         self._on_hotkey = on_hotkey
         self._calls: "queue.Queue[tuple]" = queue.Queue()
         self._ready = threading.Event()

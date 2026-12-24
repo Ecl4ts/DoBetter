@@ -14,16 +14,16 @@ import time
 from pathlib import Path
 
 # Isolate configuration and learned templates from the developer profile.
-os.environ["APPDATA"] = tempfile.mkdtemp(prefix="chess-helper-smoke-")
+os.environ["APPDATA"] = tempfile.mkdtemp(prefix="dobetter-smoke-")
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 import chess
 
-from chess_helper.app import Controller
-from chess_helper.config import Config
-from chess_helper.theme import apply_theme
+from dobetter.app import Controller
+from dobetter.config import Config
+from dobetter.theme import apply_theme
 from tools.synthetic import render_screen
 
 

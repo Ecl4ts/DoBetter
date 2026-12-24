@@ -22,10 +22,10 @@ jobs:
       - uses: actions/checkout@v7
       - id: v
         run: |
-          version=$(sed -nE 's/^APP_VERSION = "([^"]+)".*/\1/p' chess_helper/config.py)
+          version=$(sed -nE 's/^APP_VERSION = "([^"]+)".*/\1/p' dobetter/config.py)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match APP_VERSION $version in chess_helper/config.py"
+            echo "::error::Tag $GITHUB_REF_NAME does not match APP_VERSION $version in dobetter/config.py"
             exit 1
           fi
           ext=$(sed -nE 's/^  "version": "([^"]+)".*/\1/p' extension/manifest.json)
@@ -48,7 +48,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
-          python -m PyInstaller --noconfirm --clean ChessHelper.spec
+          python -m PyInstaller --noconfirm --clean DoBetter.spec
       - name: Smoke test (app must still be running after 15 s)
         shell: pwsh
         run: |
@@ -86,7 +86,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller pillow
-          python -m PyInstaller --noconfirm --clean ChessHelper.spec
+          python -m PyInstaller --noconfirm --clean DoBetter.spec
       - name: Smoke test (app must still be running after 15 s)
         run: |
           QT_QPA_PLATFORM=offscreen "dist/DoBetter.app/Contents/MacOS/DoBetter" &
@@ -129,11 +129,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
-          python -m PyInstaller --noconfirm --clean ChessHelper.spec
+          python -m PyInstaller --noconfirm --clean DoBetter.spec
       - name: Smoke test under X11 (app must still be running after 15 s)
         run: |
           set +e
-          xvfb-run -a timeout 15 ./dist/chess-helper
+          xvfb-run -a timeout 15 ./dist/dobetter
           code=$?
           cat ~/.dobetter/*.log 2>/dev/null
           [ "$code" = 124 ] || { echo "::error::DoBetter exited early with code $code"; exit 1; }
@@ -141,16 +141,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out root/usr/bin root/usr/share/applications root/usr/share/icons/hicolor/256x256/apps
-          install -m 755 dist/chess-helper root/usr/bin/chess-helper
-          install -m 644 packaging/linux/chess-helper.desktop root/usr/share/applications/chess-helper.desktop
-          install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/chess-helper.png
+          install -m 755 dist/dobetter root/usr/bin/dobetter
+          install -m 644 packaging/linux/dobetter.desktop root/usr/share/applications/dobetter.desktop
+          install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/dobetter.png
 
-          tar -C dist -czf "out/DoBetter-$VERSION-linux-x64.tar.gz" chess-helper
+          tar -C dist -czf "out/DoBetter-$VERSION-linux-x64.tar.gz" dobetter
 
-          common=(-s dir -C root -n chess-helper -v "$VERSION" --iteration 1
+          common=(-s dir -C root -n dobetter -v "$VERSION" --iteration 1
                   --description "Live chess board analysis with a move overlay"
                   --url "https://github.com/${GITHUB_REPOSITORY}" --license "MIT-NonCommercial"
-                  --maintainer "${GITHUB_REPOSITORY_OWNER}" -a x86_64)
+                  --maintainer "${GITHUB_REPOSITORY_OWNER}" -a x86_64
+                  --replaces chess-helper --conflicts chess-helper)  # its name up to 26.4.0
           fpm "${common[@]}" -t deb -p out/ \
             -d libxcb-cursor0 -d libxkbcommon-x11-0 -d libegl1 -d libgl1 -d libfontconfig1 -d libdbus-1-3 .
           fpm "${common[@]}" -t rpm -p out/ \
@@ -160,10 +161,10 @@ jobs:
 
           # AppImage
           mkdir -p AppDir/usr/bin
-          install -m 755 dist/chess-helper AppDir/usr/bin/chess-helper
-          cp packaging/linux/chess-helper.desktop AppDir/
-          cp assets/icon.png AppDir/chess-helper.png
-          printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/chess-helper" "$@"\n' > AppDir/AppRun
+          install -m 755 dist/dobetter AppDir/usr/bin/dobetter
+          cp packaging/linux/dobetter.desktop AppDir/
+          cp assets/icon.png AppDir/dobetter.png
+          printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/dobetter" "$@"\n' > AppDir/AppRun
           chmod 755 AppDir/AppRun
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
@@ -173,19 +174,19 @@ jobs:
         run: |
           set +e
           sudo apt-get install -y ./out/*.deb || exit 1
-          QT_QPA_PLATFORM=offscreen timeout 15 chess-helper
+          QT_QPA_PLATFORM=offscreen timeout 15 dobetter
           [ $? = 124 ] || { echo "::error::installed .deb did not keep running"; exit 1; }
       - name: Test the .rpm on Fedora
         run: |
           docker run --rm -v "$PWD/out:/out:ro" fedora:latest bash -c '
-            dnf install -y /out/*.rpm >/dev/null && rpm -q chess-helper &&
-            QT_QPA_PLATFORM=offscreen timeout 15 chess-helper; [ $? = 124 ]'
+            dnf install -y /out/*.rpm >/dev/null && rpm -q dobetter &&
+            QT_QPA_PLATFORM=offscreen timeout 15 dobetter; [ $? = 124 ]'
       - name: Test the Arch package
         run: |
           docker run --rm -v "$PWD/out:/out:ro" archlinux:latest bash -c '
             pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /out/*.pkg.tar.zst >/dev/null &&
-            pacman -Q chess-helper &&
-            QT_QPA_PLATFORM=offscreen timeout 15 chess-helper; [ $? = 124 ]'
+            pacman -Q dobetter &&
+            QT_QPA_PLATFORM=offscreen timeout 15 dobetter; [ $? = 124 ]'
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -241,11 +242,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
-          python -m PyInstaller --noconfirm --clean ChessHelper.spec
+          python -m PyInstaller --noconfirm --clean DoBetter.spec
       - name: Smoke test under X11 (app must still be running after 15 s)
         run: |
           set +e
-          xvfb-run -a timeout 15 ./dist/chess-helper
+          xvfb-run -a timeout 15 ./dist/dobetter
           code=$?
           cat ~/.dobetter/*.log 2>/dev/null
           [ "$code" = 124 ] || { echo "::error::DoBetter exited early with code $code"; exit 1; }
@@ -253,21 +254,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out root/usr/bin root/usr/share/applications root/usr/share/icons/hicolor/256x256/apps
-          install -m 755 dist/chess-helper root/usr/bin/chess-helper
-          install -m 644 packaging/linux/chess-helper.desktop root/usr/share/applications/chess-helper.desktop
-          install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/chess-helper.png
-          tar -C dist -czf "out/DoBetter-$VERSION-linux-arm64.tar.gz" chess-helper
-          fpm -s dir -C root -n chess-helper -v "$VERSION" --iteration 1 \
+          install -m 755 dist/dobetter root/usr/bin/dobetter
+          install -m 644 packaging/linux/dobetter.desktop root/usr/share/applications/dobetter.desktop
+          install -m 644 assets/icon.png root/usr/share/icons/hicolor/256x256/apps/dobetter.png
+          tar -C dist -czf "out/DoBetter-$VERSION-linux-arm64.tar.gz" dobetter
+          fpm -s dir -C root -n dobetter -v "$VERSION" --iteration 1 \
             --description "Live chess board analysis with a move overlay" \
             --url "https://github.com/${GITHUB_REPOSITORY}" --license "MIT-NonCommercial" \
             --maintainer "${GITHUB_REPOSITORY_OWNER}" -a arm64 -t deb -p out/ \
+            --replaces chess-helper --conflicts chess-helper \
             -d libxcb-cursor0 -d libxkbcommon-x11-0 -d libegl1 -d libgl1 -d libfontconfig1 -d libdbus-1-3 .
           ls -l out
       - name: Test the .deb
         run: |
           set +e
           sudo apt-get install -y ./out/*.deb || exit 1
-          QT_QPA_PLATFORM=offscreen timeout 15 chess-helper
+          QT_QPA_PLATFORM=offscreen timeout 15 dobetter
           [ $? = 124 ] || { echo "::error::installed .deb did not keep running"; exit 1; }
       - uses: actions/upload-artifact@v7
         with:

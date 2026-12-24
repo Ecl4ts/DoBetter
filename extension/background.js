@@ -13,7 +13,7 @@ chrome.commands.onCommand.addListener((command, tab) => {
   if (windowId !== undefined) chrome.sidePanel.open({ windowId }).catch(() => {});
   const deliver = (attempt) => {
     chrome.runtime
-      .sendMessage({ source: "chess-helper-background", type: "command", command, windowId })
+      .sendMessage({ source: "dobetter-background", type: "command", command, windowId })
       .catch(() => {
         // The panel may still be loading after being opened just now.
         if (attempt < 10) setTimeout(() => deliver(attempt + 1), 300);

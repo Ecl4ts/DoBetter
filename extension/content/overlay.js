@@ -1,14 +1,15 @@
 // DoBetter in-page script: finds board elements, keeps the watched board's
 // position, draws the move overlay and tells the side panel when the board
 // changes. Injected on demand by the side panel (chrome.scripting).
-// The drawing follows chess_helper/overlay.py.
+// The drawing follows dobetter/overlay.py.
 
 (() => {
-  const PREVIOUS = window.__chessHelper;
+  const PREVIOUS = window.__doBetter;
   if (PREVIOUS && PREVIOUS.alive()) return;
   if (PREVIOUS) PREVIOUS.dispose();
-  // An overlay left behind by a reloaded extension can no longer be reached.
-  for (const stale of document.querySelectorAll("chess-helper-overlay")) stale.remove();
+  // An overlay left behind by a reloaded extension can no longer be reached
+  // (up to 26.4.0 it had the app's old name).
+  for (const stale of document.querySelectorAll("dobetter-overlay, chess-helper-overlay")) stale.remove();
 
   const NS = "http://www.w3.org/2000/svg";
   const FLASH_MS = 1800;
@@ -35,7 +36,7 @@
   let disposed = false;
 
   // ------------------------------------------------------------------ DOM
-  const host = document.createElement("chess-helper-overlay");
+  const host = document.createElement("dobetter-overlay");
   host.style.cssText =
     "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483647;display:block;contain:strict;";
   const root = host.attachShadow({ mode: "closed" });
@@ -107,7 +108,7 @@
 
   const send = (msg) => {
     try {
-      chrome.runtime.sendMessage({ ...msg, source: "chess-helper-page" }).catch(() => {});
+      chrome.runtime.sendMessage({ ...msg, source: "dobetter-page" }).catch(() => {});
     } catch {
       dispose(); // the extension was reloaded or removed
     }
@@ -163,7 +164,7 @@
     const seen = new Set();
     const list = [];
     for (const el of found) {
-      if (el === host || el.closest?.("chess-helper-overlay")) continue;
+      if (el === host || el.closest?.("dobetter-overlay")) continue;
       const r = rectOf(el);
       if (r[2] < 120 || r[3] < 120) continue;
       if (Math.abs(r[2] - r[3]) > 0.06 * Math.max(r[2], r[3])) continue;
@@ -864,7 +865,7 @@
   }
 
   const listener = (msg, _sender, sendResponse) => {
-    if (!msg || msg.target !== "chess-helper-page") return false;
+    if (!msg || msg.target !== "dobetter-page") return false;
     handle(msg).then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
     return true;
   };
@@ -890,7 +891,7 @@
     host.remove();
   }
 
-  window.__chessHelper = {
+  window.__doBetter = {
     alive: () => {
       try {
         return !disposed && !!chrome.runtime?.id;

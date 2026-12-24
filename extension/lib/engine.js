@@ -1,6 +1,6 @@
 // Stockfish (WASM, in a Web Worker) over UCI: analysis with MultiPV, and
 // thinking ahead on the opponent's turn. Port of the Stockfish half of
-// chess_helper/engine.py.
+// dobetter/engine.py.
 
 import { Board, Move } from "./chess.js";
 
